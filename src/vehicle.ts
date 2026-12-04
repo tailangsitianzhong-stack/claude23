@@ -15,7 +15,7 @@ const approach = (v: number, t: number, rate: number, dt: number) => (v < t ? Ma
  * ペダルは踏み込み/戻しに時間がかかり、エンジンブレーキ・空気抵抗も働く。
  */
 export class Vehicle {
-  x = 0; y = 0; heading = 0; speed = 0; steerAngle = 0;
+  x = 0; y = 0; z = 0; heading = 0; speed = 0; steerAngle = 0; // z = 路面の高さ(自作ワールド版で使用)
   gear: 'D' | 'R' = 'D';
   gasPedal = 0; brakePedal = 0;
   accel = 0; // 前後加速度(m/s², なめらか) — カメラの前傾/後傾に使う
@@ -32,7 +32,8 @@ export class Vehicle {
     this.gear = 'D'; this.gasPedal = 0; this.brakePedal = 0; this.accel = 0; this.shiftT = 0;
   }
 
-  update(dt: number, c: Controls, roads: RoadNetwork | null): void {
+  /** slope: 進行方向の勾配(sin)。上り坂で正。重力で減速/加速する */
+  update(dt: number, c: Controls, roads: RoadNetwork | null, slope = 0): void {
     const s = this.spec;
     const prevSpeed = this.speed;
 
@@ -59,6 +60,7 @@ export class Vehicle {
     const mag = Math.abs(this.speed);
     const resist = s.brake * this.brakePedal + (c.handbrake ? 24 : 0) + 0.4 + 0.0012 * mag * mag + (this.gasPedal < 0.05 ? 0.9 : 0);
     this.speed -= Math.sign(this.speed) * Math.min(mag, resist * dt);
+    this.speed -= 9.8 * slope * dt; // 上り坂は減速、下り坂は加速（符号付き速度なので前進・後退どちらも正しく働く）
     this.speed = Math.max(-s.maxReverse, Math.min(s.maxSpeed, this.speed));
     this.accel += ((this.speed - prevSpeed) / Math.max(dt, 1e-3) - this.accel) * Math.min(1, 6 * dt);
 
