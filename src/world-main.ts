@@ -41,6 +41,7 @@ async function main() {
   const coarse = matchMedia('(pointer: coarse)').matches;
   const roads = new RoadLoader();
   const world = new World(roads, { ring: coarse ? 2 : 3 });
+  world.setPhoto(params.has('photo') ? params.get('photo') === '1' : localStorage.getItem('photo') !== '0'); // 航空写真(既定ON)
   const buildings = new BuildingLayer(world.scene, world.terrain, coarse ? 550 : 900);
   buildings.setAnisotropy(renderer.capabilities.getMaxAnisotropy());
   // 実写テクスチャ(PLATEAU)。重いので既定は OFF（PC 向け）
@@ -149,12 +150,16 @@ async function main() {
     flash(texLayer.enabled ? (coarse ? '実写テクスチャ: ON（スマホでは重い場合があります）' : '実写テクスチャ: ON（近くの建物から順に読み込み）') : '実写テクスチャ: OFF');
   };
   labelTex();
+  const labelPhoto = () => { $('btnPhoto').textContent = world.photo ? '航空写真: ON (P)' : '航空写真: OFF (P)'; };
+  const togglePhoto = () => { world.setPhoto(!world.photo); store('photo', world.photo ? '1' : '0'); labelPhoto(); flash(world.photo ? '航空写真: ON（地面と路面が実際の写真になります）' : '航空写真: OFF'); };
+  labelPhoto();
+  $('btnPhoto').addEventListener('click', togglePhoto);
   $('btnTex').addEventListener('click', toggleTex);
   $('btnFree').addEventListener('click', toggleFree);
   $('btnReset').addEventListener('click', reset);
   $('btnView').addEventListener('click', cycleView);
   $('btnSound').addEventListener('click', toggleSound);
-  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); else if (code === 'KeyF') toggleFree(); else if (code === 'KeyT') toggleTex(); };
+  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); else if (code === 'KeyF') toggleFree(); else if (code === 'KeyT') toggleTex(); else if (code === 'KeyP') togglePhoto(); };
 
   const kmh = $('kmh'), gearEl = $('gear'), status = $('status'), cockpit = $('cockpit'), wheel = $('wheel');
   const tmp = new THREE.Vector3();

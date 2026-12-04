@@ -3,6 +3,7 @@ import { Terrain } from './terrain.ts';
 import { RoadLoader, type WayInfo } from './roads.ts';
 import { bridgeHeight, cumulative } from './bridge.ts';
 import { appendRibbon, type RibbonOut } from './ribbon.ts';
+import { composePhoto, groundPhotoMaterial, roadPhotoMaterial } from './photo.ts';
 
 // ローカル座標(x東, y北 m) → three.js (X東, Y上, Z=-北)
 export const tx = (x: number) => x;
@@ -11,6 +12,22 @@ export const tz = (y: number) => -y;
 const HORIZON = 0xc9dcec;
 
 type RoadClass = 'major' | 'mid' | 'minor';
+const ROAD_UNITS: Record<RoadClass, number> = { major: -6, mid: -5, minor: -4 };
+
+/** 航空写真の解像度: チャンクの距離(車のチャンクから何個目か)ごと。[ズーム, テクスチャの一辺px] */
+const PHOTO_LEVELS: [number, number][] = [[18, 1024], [17, 512], [16, 256]];
+/** チャンクの外側にも写真を少し広く取る(m)。チャンク境界をまたぐ道路の三角形もはみ出さずに貼れる */
+const PHOTO_MARGIN = 32;
+
+interface Chunk {
+  mesh: THREE.Mesh;
+  level: number; // 写真の段階(-1 = なし)
+  loading: number; // 読み込み中の段階(-1 = なし)
+  tex: THREE.Texture | null;
+  groundMat: THREE.Material | null;
+  roadMats: Partial<Record<RoadClass, THREE.Material>>;
+  alive: boolean;
+}
 const classOf = (hw: string): RoadClass =>
   /^(motorway|trunk|primary)/.test(hw) ? 'major' : /^(secondary|tertiary)/.test(hw) ? 'mid' : 'minor';
 
@@ -39,7 +56,12 @@ export class World {
   private chunkSize = 512;
   private step = 8;
   private ring: number;
-  private chunks = new Map<string, THREE.Mesh>();
+  private chunks = new Map<string, Chunk>();
+  /** 道路メッシュ(チャンクごとに分割済み)。写真の準備ができたら材質を差し替える */
+  private roadByChunk = new Map<string, Set<THREE.Mesh>>();
+  private photoOn = true;
+  private photoBuilding = 0;
+  photoStats = { chunks: 0, tiles: 0, missing: 0 };
   private building = new Set<string>();
   private groundMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private roadMats: Record<RoadClass, THREE.Material>;
@@ -77,10 +99,11 @@ export class World {
     this.scene.add(this.sky);
 
     // 道路の材質（大きい道路ほど手前に描いて重なり部分のちらつきを防ぐ）
-    const mk = (color: number, units: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: units });
-    this.roadMats = { major: mk(0x3a3d42, -6), mid: mk(0x45484d, -5), minor: mk(0x53565a, -4) };
+    const mk = (color: number, cls: RoadClass) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: ROAD_UNITS[cls] });
+    this.roadMats = { major: mk(0x3a3d42, 'major'), mid: mk(0x45484d, 'mid'), minor: mk(0x53565a, 'minor') };
     this.lineMat = new THREE.MeshBasicMaterial({ map: dashTexture(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -8 });
 
+    this.lineMat.visible = !this.photoOn;
     this.arrowMat = new THREE.MeshBasicMaterial({ map: arrowTexture(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -9 });
 
     roads.onWays = (key, ways) => { void this.buildRoadTile(key, ways); };
@@ -99,6 +122,14 @@ export class World {
     return this.chunks.has(`${Math.floor(x / this.chunkSize)}_${Math.floor(y / this.chunkSize)}`);
   }
 
+  /** 航空写真の ON/OFF。OFF では従来の色分けした地面と単色の道路に戻す */
+  setPhoto(on: boolean): void {
+    this.photoOn = on;
+    this.lineMat.visible = !on; // 写真には実際の白線が写っているので、作った中央線は出さない
+    if (!on) for (const [k, c] of this.chunks) this.dropPhoto(k, c);
+  }
+  get photo(): boolean { return this.photoOn; }
+
   /** 毎フレーム: 車の周りの地形チャンクを読み込み、遠いものを破棄する。空は常にカメラに追従 */
   update(carX: number, carY: number, cam: THREE.Vector3): void {
     this.sky.position.copy(cam);
@@ -113,10 +144,68 @@ export class World {
       this.building.add(k);
       void this.buildChunk(w.i, w.j).finally(() => this.building.delete(k));
     }
-    for (const [k, m] of this.chunks) {
+    for (const [k, c] of this.chunks) {
       const [i, j] = k.split('_').map(Number);
-      if (Math.abs(i - ci) > R + 1 || Math.abs(j - cj) > R + 1) { this.scene.remove(m); m.geometry.dispose(); this.chunks.delete(k); }
+      if (Math.abs(i - ci) > R + 1 || Math.abs(j - cj) > R + 1) {
+        c.alive = false;
+        this.dropPhoto(k, c);
+        this.scene.remove(c.mesh); c.mesh.geometry.dispose(); this.chunks.delete(k);
+      }
     }
+    if (this.photoOn) this.updatePhotos(ci, cj);
+  }
+
+  /** 近いチャンクほど細かい航空写真に（近い順に、同時に2枚まで作る） */
+  private updatePhotos(ci: number, cj: number) {
+    const todo: { k: string; c: Chunk; lv: number; d: number }[] = [];
+    for (const [k, c] of this.chunks) {
+      if (c.loading >= 0) continue;
+      const [i, j] = k.split('_').map(Number);
+      const d = Math.max(Math.abs(i - ci), Math.abs(j - cj));
+      const lv = Math.min(PHOTO_LEVELS.length - 1, Math.max(0, d - 1));
+      if (lv !== c.level) todo.push({ k, c, lv, d });
+    }
+    todo.sort((a, b) => a.d - b.d);
+    for (const t of todo) {
+      if (this.photoBuilding >= 2) break;
+      void this.loadPhoto(t.k, t.c, t.lv);
+    }
+  }
+
+  private async loadPhoto(key: string, c: Chunk, lv: number): Promise<void> {
+    const [ci, cj] = key.split('_').map(Number);
+    const S = this.chunkSize, M = PHOTO_MARGIN, x0 = ci * S - M, y0 = cj * S - M;
+    c.loading = lv; this.photoBuilding++;
+    try {
+      const [zoom, size] = PHOTO_LEVELS[lv];
+      const r = await composePhoto(x0, y0, x0 + S + 2 * M, y0 + S + 2 * M, zoom, size, () => c.alive && this.photoOn);
+      if (!r || !c.alive || !this.photoOn) { r?.tex.dispose(); return; }
+      this.dropPhoto(key, c);
+      c.tex = r.tex; c.level = lv;
+      c.groundMat = groundPhotoMaterial(r.tex);
+      c.mesh.material = c.groundMat;
+      for (const m of this.roadByChunk.get(key) ?? []) m.material = this.roadMaterial(key, m.userData.cls as RoadClass);
+      this.photoStats.chunks++; this.photoStats.tiles += r.tiles; this.photoStats.missing += r.missing;
+    } finally {
+      c.loading = -1; this.photoBuilding--;
+    }
+  }
+
+  /** チャンクの写真を手放し、地面と道路を写真なしの材質に戻す */
+  private dropPhoto(key: string, c: Chunk) {
+    if (!c.tex) return;
+    c.mesh.material = this.groundMat;
+    for (const m of this.roadByChunk.get(key) ?? []) m.material = this.roadMats[m.userData.cls as RoadClass];
+    c.groundMat?.dispose(); c.groundMat = null;
+    for (const m of Object.values(c.roadMats)) m?.dispose();
+    c.roadMats = {};
+    c.tex.dispose(); c.tex = null; c.level = -1;
+  }
+
+  private roadMaterial(key: string, cls: RoadClass): THREE.Material {
+    const c = this.chunks.get(key);
+    if (!c?.tex) return this.roadMats[cls];
+    return (c.roadMats[cls] ??= roadPhotoMaterial(c.tex, ROAD_UNITS[cls], cls !== 'minor'));
   }
 
   private async buildChunk(ci: number, cj: number): Promise<void> {
@@ -130,11 +219,13 @@ export class World {
     const h = (i: number, j: number) => H[(j + 1) * W + (i + 1)];
 
     const V = n + 1;
-    const pos = new Float32Array(V * V * 3), nor = new Float32Array(V * V * 3), col = new Float32Array(V * V * 3);
+    const pos = new Float32Array(V * V * 3), nor = new Float32Array(V * V * 3), col = new Float32Array(V * V * 3), uv = new Float32Array(V * V * 2);
+    const span = S + 2 * PHOTO_MARGIN;
     const grass = new THREE.Color(0x6a8a45), urban = new THREE.Color(0x8e8b83), forest = new THREE.Color(0x2f5a33), rock = new THREE.Color(0x857a68), c = new THREE.Color();
     for (let j = 0; j < V; j++) for (let i = 0; i < V; i++) {
       const k = (j * V + i) * 3, ht = h(i, j);
       pos[k] = i * st; pos[k + 1] = ht; pos[k + 2] = -(j * st);
+      uv[(j * V + i) * 2] = (i * st + PHOTO_MARGIN) / span; uv[(j * V + i) * 2 + 1] = (j * st + PHOTO_MARGIN) / span;
       const dhdx = (h(i + 1, j) - h(i - 1, j)) / (2 * st), dhdn = (h(i, j + 1) - h(i, j - 1)) / (2 * st);
       const len = Math.hypot(dhdx, 1, dhdn);
       nor[k] = -dhdx / len; nor[k + 1] = 1 / len; nor[k + 2] = dhdn / len;
@@ -158,11 +249,12 @@ export class World {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, this.groundMat);
     mesh.position.set(x0, 0, -y0);
-    this.chunks.set(`${ci}_${cj}`, mesh);
+    this.chunks.set(`${ci}_${cj}`, { mesh, level: -1, loading: -1, tex: null, groundMat: null, roadMats: {}, alive: true });
     this.scene.add(mesh);
   }
 
@@ -196,14 +288,7 @@ export class World {
     const group = new THREE.Group();
     for (const cls of ['major', 'mid', 'minor'] as RoadClass[]) {
       const a = acc[cls];
-      if (!a.idx.length) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(a.pos, 3));
-      g.setIndex(new THREE.Uint32BufferAttribute(a.idx, 1));
-      g.computeVertexNormals();
-      for (let i = 0; i < g.attributes.normal.count; i++) g.attributes.normal.setXYZ(i, 0, 1, 0); // 路面は常に上向き
-      const m = new THREE.Mesh(g, this.roadMats[cls]);
-      group.add(m);
+      if (a.idx.length) this.addRoadMeshes(group, a, cls);
     }
     if (line.idx.length) {
       const g = new THREE.BufferGeometry();
@@ -221,6 +306,50 @@ export class World {
     }
     this.scene.add(group);
     this.roadTiles++;
+  }
+
+  /**
+   * 道路の三角形を、重心のある地形チャンクごとのメッシュに分ける。
+   * UV はそのチャンクの航空写真(余白 PHOTO_MARGIN 付き)の座標。写真が用意できたチャンクから写真の路面になる。
+   */
+  private addRoadMeshes(group: THREE.Group, a: { pos: number[]; idx: number[] }, cls: RoadClass) {
+    const S = this.chunkSize, M = PHOTO_MARGIN, span = S + 2 * M;
+    const parts = new Map<string, { ci: number; cj: number; pos: number[]; uv: number[]; idx: number[]; remap: Map<number, number> }>();
+    const P = a.pos;
+    for (let t = 0; t < a.idx.length; t += 3) {
+      const i0 = a.idx[t], i1 = a.idx[t + 1], i2 = a.idx[t + 2];
+      const cx = (P[i0 * 3] + P[i1 * 3] + P[i2 * 3]) / 3, cy = -(P[i0 * 3 + 2] + P[i1 * 3 + 2] + P[i2 * 3 + 2]) / 3;
+      const ci = Math.floor(cx / S), cj = Math.floor(cy / S), key = `${ci}_${cj}`;
+      let part = parts.get(key);
+      if (!part) parts.set(key, part = { ci, cj, pos: [], uv: [], idx: [], remap: new Map() });
+      for (const v of [i0, i1, i2]) {
+        let nv = part.remap.get(v);
+        if (nv === undefined) {
+          nv = part.pos.length / 3;
+          part.remap.set(v, nv);
+          const x = P[v * 3], y = -P[v * 3 + 2];
+          part.pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+          part.uv.push((x - (part.ci * S - M)) / span, (y - (part.cj * S - M)) / span);
+        }
+        part.idx.push(nv);
+      }
+    }
+    for (const [key, part] of parts) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(part.pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(part.uv, 2));
+      const nor = new Float32Array(part.pos.length);
+      for (let i = 1; i < nor.length; i += 3) nor[i] = 1; // 路面は常に上向き
+      g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      g.setIndex(new THREE.Uint32BufferAttribute(part.idx, 1));
+      g.computeBoundingSphere();
+      const m = new THREE.Mesh(g, this.roadMaterial(key, cls));
+      m.userData.cls = cls;
+      let set = this.roadByChunk.get(key);
+      if (!set) this.roadByChunk.set(key, set = new Set());
+      set.add(m);
+      group.add(m);
+    }
   }
 
   private addRibbon(w: WayInfo, width: number, lift: number, bridgeH: ((s: number) => number) | null, out: RibbonOut, uvPeriod = 0): void {

@@ -379,6 +379,12 @@ def parse_plateau_file(path):
                 else:
                     h = 7.0
                 area = sum(area2(f) for f in fps) / 2
+                if not polys:
+                    # LOD1 の実測高さは点群の最高点なので、覆いかぶさる木まで含むことがある（境内の小さな社が20mになる等）。
+                    # 階数と床面積から上限をかける
+                    by_area = 4 + 0.9 * math.sqrt(max(area, 1))
+                    cap = (st * 4 + 4.5 if area < 300 else max(st * 4 + 4.5, by_area)) if st >= 1 else by_area
+                    h = min(h, cap)
                 kind = USAGE.get(txt('bldg:usage'), 0)
                 if area < 20 and h < 4:
                     kind = 4
