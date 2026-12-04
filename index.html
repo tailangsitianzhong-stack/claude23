@@ -10,13 +10,30 @@
 <body>
   <div id="map"></div>
 
+  <!-- 運転席ビュー: ダッシュボードとハンドル -->
+  <div id="cockpit" hidden>
+    <div id="dashShade"></div>
+    <svg id="wheel" viewBox="-100 -100 200 200" aria-hidden="true">
+      <circle r="84" fill="none" stroke="#15181c" stroke-width="16" />
+      <circle r="84" fill="none" stroke="#3a4048" stroke-width="3" />
+      <path d="M-84 0 H84 M0 0 V84" stroke="#15181c" stroke-width="12" stroke-linecap="round" />
+      <circle r="18" fill="#22272d" stroke="#3a4048" stroke-width="3" />
+      <rect x="-5" y="-84" width="10" height="16" fill="#ff6a3d" />
+    </svg>
+  </div>
+
   <div id="hud">
-    <div id="speed"><b id="kmh">0</b><span>km/h</span></div>
+    <div id="speed"><b id="kmh">0</b><span>km/h</span><i id="gear">D</i></div>
     <div id="status"></div>
+    <button id="btnMenu" type="button" aria-label="メニュー">☰</button>
     <div id="menu">
-      <select id="spotSelect" aria-label="スタート地点"></select>
-      <button id="btnReset" type="button">道路に戻る (R)</button>
+      <label>地点 <select id="spotSelect"></select></label>
+      <label>車種 <select id="carSelect"></select></label>
       <button id="btnView" type="button">視点 (C)</button>
+      <button id="btnReset" type="button">道路に戻る (R)</button>
+      <button id="btnSound" type="button">音 (M)</button>
+      <button id="btnUp" type="button">視点高さ＋ (])</button>
+      <button id="btnDown" type="button">視点高さ－ ([)</button>
       <button id="btnOrient" type="button">車の向き調整</button>
     </div>
   </div>
@@ -27,12 +44,12 @@
       <button data-btn="right" aria-label="右">▶</button>
     </div>
     <div class="pad right">
-      <button data-btn="brake" aria-label="ブレーキ/バック">B</button>
-      <button data-btn="gas" class="gas" aria-label="アクセル">GO</button>
+      <button data-btn="brake" class="brake" aria-label="ブレーキ（停止中に押し続けるとバック）">BRAKE</button>
+      <button data-btn="gas" class="gas" aria-label="アクセル">GAS</button>
     </div>
   </div>
 
-  <div id="help">矢印キー/WASD: 運転 ・ Space: ハンドブレーキ ・ C: 視点 ・ R: 道路に戻る</div>
+  <div id="help">↑/W アクセル ・ ↓/S ブレーキ（停止中に押し続けるとバック）・ ←→/AD ハンドル ・ Space ハンドブレーキ ・ C 視点 ・ R 道路に戻る ・ M 音</div>
 
   <div id="overlay" class="show">
     <div class="card">

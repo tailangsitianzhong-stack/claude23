@@ -12,9 +12,14 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 #speed { background: var(--bg); padding: 6px 14px; border-radius: 12px; display: flex; align-items: baseline; gap: 6px; backdrop-filter: blur(6px); }
 #speed b { font-size: 30px; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
 #speed span { opacity: .7; font-size: 12px; }
+#speed i { font-style: normal; font-weight: 800; margin-left: 6px; padding: 0 8px; border-radius: 6px; background: rgba(255,255,255,.15); }
+#speed i.r { background: #d33; }
 #status { background: var(--bg); padding: 6px 10px; border-radius: 12px; font-size: 12px; max-width: 40vw; backdrop-filter: blur(6px); }
 #status:empty { display: none; }
-#menu { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+#btnMenu { margin-left: auto; background: var(--bg); color: var(--fg); border: 1px solid rgba(255,255,255,.18); border-radius: 10px; width: 44px; height: 44px; font-size: 20px; backdrop-filter: blur(6px); }
+#menu { position: absolute; top: 52px; right: 0; display: none; flex-direction: column; gap: 6px; align-items: stretch; background: var(--bg); padding: 10px; border-radius: 12px; backdrop-filter: blur(8px); min-width: 210px; }
+#menu.open { display: flex; }
+#menu label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
 #menu select, #menu button { background: var(--bg); color: var(--fg); border: 1px solid rgba(255,255,255,.18); border-radius: 10px; padding: 8px 10px; font: inherit; backdrop-filter: blur(6px); }
 #menu button:active { background: var(--acc); }
 
@@ -22,11 +27,14 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 #touch { position: fixed; left: 0; right: 0; bottom: max(44px, calc(env(safe-area-inset-bottom) + 34px)); display: none; justify-content: space-between; padding: 0 16px; z-index: 5; pointer-events: none; }
 .pad { display: flex; gap: 14px; pointer-events: auto; align-items: flex-end; }
 .pad button { width: 84px; height: 84px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); background: var(--bg); color: var(--fg); font-size: 26px; font-weight: 700; touch-action: none; backdrop-filter: blur(6px); }
-.pad button.gas { width: 104px; height: 104px; background: rgba(255,106,61,.55); font-size: 22px; }
+.pad button { font-size: 18px; }
+.pad button.gas { width: 104px; height: 104px; background: rgba(60,190,100,.55); }
+.pad button.brake { background: rgba(220,50,50,.5); }
+.pad.left button { font-size: 26px; }
 .pad button.on { background: var(--acc); transform: scale(.95); }
 @media (pointer: coarse) { #touch { display: flex; } #help { display: none; } }
 
-#help { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--bg); padding: 6px 12px; border-radius: 10px; font-size: 12px; opacity: .85; z-index: 4; white-space: nowrap; }
+#help { position: fixed; left: 50%; bottom: 40px; max-width: 96vw; white-space: normal; text-align: center; transform: translateX(-50%); background: var(--bg); padding: 6px 12px; border-radius: 10px; font-size: 12px; opacity: .85; z-index: 4; }
 
 #overlay { position: fixed; inset: 0; background: rgba(10,12,16,.82); display: none; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
 #overlay.show { display: flex; }
@@ -36,4 +44,23 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 .card .small { font-size: 12px; opacity: .75; text-align: left; }
 .card input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #445; background: #0f1318; color: #fff; margin: 8px 0; font: inherit; }
 .card button { background: var(--acc); color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font: inherit; font-weight: 700; }
-@media (max-width: 640px) { #menu { max-width: 60vw; } #menu select { max-width: 50vw; } }
+
+/* 運転席ビュー */
+#cockpit { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+#cockpit[hidden] { display: none; }
+#dashShade { position: absolute; left: 0; right: 0; bottom: 0; height: 24%; background: linear-gradient(to top, rgba(8,10,12,.92), rgba(8,10,12,.55) 60%, transparent); }
+#wheel { position: absolute; bottom: -34%; left: 50%; width: min(46vw, 400px); margin-left: calc(min(46vw, 400px) / -2 + 6vw); transform-origin: 50% 50%; filter: drop-shadow(0 4px 10px rgba(0,0,0,.6)); }
+@media (pointer: coarse) and (max-width: 760px) { #wheel { display: none; } }
+
+/* 操作説明は10秒後にフェードアウト */
+#help { animation: helpfade 1s ease 10s forwards; }
+@keyframes helpfade { to { opacity: 0; visibility: hidden; } }
+
+/* 狭い画面(スマホ縦)ではボタンを小さくして収める */
+@media (max-width: 480px) {
+  #touch { padding: 0 10px; }
+  .pad { gap: 8px; }
+  .pad button { width: 66px; height: 66px; font-size: 13px; }
+  .pad.left button { font-size: 22px; }
+  .pad button.gas { width: 88px; height: 88px; }
+}
