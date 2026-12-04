@@ -17,3 +17,10 @@ export function wrapAngle(a: number): number {
   while (a <= -Math.PI) a += 2 * Math.PI;
   return a;
 }
+
+// ---- タイル格子（道路・建物の読み込み単位。scripts/build-*.py の TILE と一致させること） ----
+export const TILE_DEG = 0.008; // 約0.9km(南北)×0.73km(東西)
+export function tileBounds(tx: number, ty: number) {
+  return { s: ty * TILE_DEG, n: (ty + 1) * TILE_DEG, w: tx * TILE_DEG, e: (tx + 1) * TILE_DEG };
+}
+export const tileOf = (lat: number, lng: number) => ({ tx: Math.floor(lng / TILE_DEG), ty: Math.floor(lat / TILE_DEG) });

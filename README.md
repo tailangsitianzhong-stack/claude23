@@ -25,6 +25,7 @@
 | ハンドル | ← → / A D | 画面左の ◀ ▶ |
 | ハンドブレーキ | Space | — |
 | 視点 / 道路に戻る / 音 | C / R / M | ☰ メニュー |
+| 道路の外を走る/走らない（自作ワールド版） | F | ☰ メニュー |
 | 視点の高さ補正 | [ ] | ☰ メニュー |
 
 ゲームパッドも使えます（左スティック=ハンドル、RT/A=アクセル、LT/B=ブレーキ）。
@@ -36,7 +37,10 @@
 - **橋・高架**: `bridge=yes`／`layer>0` の道路は、両端の地面を結んで中央を持ち上げ、その高さを当たり判定にも登録。橋の上と下の道路は現在の高さで見分ける。
 - **坂**: 車の4隅の路面高さから高さ・ピッチ・ロールを計算して車体が傾く。上り坂は減速、下り坂は加速。
 - **道路データは同梱済み**: 京都市域（lat 34.88–35.32, lng 135.42–135.88）の道路72,201本と信号2,760か所を `public/roads/`（0.04°四方のパック163個、合計約2.7MB）に収録。読み込み待ちなし・Overpass不要。範囲外は従来どおりOverpassから取得。
-- **未実装（次の候補）**: 建物、川・水面、信号・一方通行の強制。
+- **建物**: 京都市域の建物68.2万棟（OSM）を `public/buildings/`（バイナリ、パック119個・約10MB）に同梱。車の周り約0.9km（スマホは約0.55km）のタイルだけメッシュ化し、遠いものは破棄。窓のテクスチャと種別ごとの色（住宅・商業・寺社・工場・小屋・公共）。高さは `height` > `building:levels` > 種別と床面積からの推定（タグ付きは約5%）。
+- **衝突**: 車体を前後に並べた円で近似し、建物の外形から押し出す。正面衝突は止まって少し跳ね返り、斜めにかすると壁に沿って向きを変えながら減速。高速でもすり抜けないよう1フレームを最大8分割。衝突音と画面の揺れつき。三人称カメラは建物に埋まらないよう車に寄る。
+- **自由走行（既定）**: 道路の外も走れて、建物が壁になる（道路の外は抵抗が大きい）。`F` キー／メニューで「道路の幅からはみ出さない」モードに切替。
+- **未実装（次の候補）**: 川・水面、信号・一方通行の強制、屋根の形（今は平ら）。
 
 ## 道路データの再生成（OSM → public/roads/）
 
@@ -48,7 +52,13 @@ curl -o kansai.osm.pbf https://download.openstreetmap.fr/extracts/asia/japan/kan
 python3 scripts/build-roads.py kansai.osm.pbf public/roads                                           # 約30秒
 ```
 
-- 対象範囲は `scripts/build-roads.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
+建物も同じPBFから生成（約2分）:
+
+```bash
+python3 scripts/build-buildings.py kansai.osm.pbf public/buildings
+```
+
+- 対象範囲は `scripts/build-roads.py` / `scripts/build-buildings.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
 - 道路の種別・取得条件（private/駐車場通路を除外）は従来のOverpassクエリと同じ。
 - データ: © OpenStreetMap contributors（ODbL）。
 
@@ -88,6 +98,10 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 | `src/world.ts` | 地形チャンク・道路メッシュ・空の生成 |
 | `src/terrain.ts` | 国土地理院の標高タイル読み込みと標高取得 |
 | `src/bridge.ts` | 橋・高架の路面高さ |
+| `src/buildings.ts` | 建物データのデコード、当たり判定（空間グリッド＋円と多角形） |
+| `src/world-buildings.ts` | 建物メッシュの生成・読み込み/破棄 |
+| `src/packs.ts` | 同梱データ(パック)の共通読み込み |
+| `scripts/build-buildings.py` | OSMのPBFから `public/buildings/` を生成 |
 | `src/roads.ts` | 同梱の道路データ(優先)／Overpass(範囲外)から3x3タイル先読み、空間グリッドで最近傍道路検索 |
 | `scripts/build-roads.py` | OSMのPBFから `public/roads/` を生成 |
 | `src/vehicle.ts` | 運転物理（ペダル・AT・ステアリング）＋道路幅への押し戻し |

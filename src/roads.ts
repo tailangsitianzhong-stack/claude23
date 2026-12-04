@@ -1,4 +1,6 @@
-import { toLocal } from './geo.ts';
+import { toLocal, tileBounds, tileOf } from './geo.ts';
+export { TILE_DEG, tileBounds, tileOf } from './geo.ts';
+import { PackStore } from './packs.ts';
 
 export interface RoadHit {
   x: number; y: number; dist: number; halfWidth: number;
@@ -14,7 +16,6 @@ export interface WayInfo {
 }
 
 const CELL = 40; // 空間インデックスのセルサイズ(m)
-export const TILE_DEG = 0.008; // 道路データ取得の単位(約0.9km四方)
 const HIGHWAYS =
   'motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|road|' +
   'motorway_link|trunk_link|primary_link|secondary_link|tertiary_link';
@@ -156,72 +157,38 @@ export class RoadNetwork {
 
 interface OverpassWay { id: number; tags?: Record<string, string>; geometry?: { lat: number; lon: number }[] }
 
-export function tileBounds(tx: number, ty: number) {
-  return { s: ty * TILE_DEG, n: (ty + 1) * TILE_DEG, w: tx * TILE_DEG, e: (tx + 1) * TILE_DEG };
-}
-export const tileOf = (lat: number, lng: number) => ({ tx: Math.floor(lng / TILE_DEG), ty: Math.floor(lat / TILE_DEG) });
 
-interface RoadIndex { tile: number; packTiles: number; bbox: [number, number, number, number]; packs: string[] }
 interface PackWay extends OverpassWay { box: [number, number, number, number] } // [minLat, minLon, maxLat, maxLon]
+
+function decodeRoadPack(bytes: Uint8Array): PackWay[] {
+  const data = JSON.parse(new TextDecoder().decode(bytes)) as { ways: [number, string, Record<string, string>, number[]][] };
+  return data.ways.map(([id, hw, tags, flat]) => {
+    const geometry: { lat: number; lon: number }[] = [];
+    let la = 0, lo = 0, minA = 90, minO = 180, maxA = -90, maxO = -180;
+    for (let i = 0; i < flat.length; i += 2) {
+      la += flat[i]; lo += flat[i + 1];
+      const a = la / 1e6, o = lo / 1e6;
+      geometry.push({ lat: a, lon: o });
+      if (a < minA) minA = a; if (a > maxA) maxA = a; if (o < minO) minO = o; if (o > maxO) maxO = o;
+    }
+    return { id, tags: { ...tags, highway: hw }, geometry, box: [minA, minO, maxA, maxO] } as PackWay;
+  });
+}
 
 /**
  * 事前に変換して同梱した道路データ(public/roads/, scripts/build-roads.py で生成)。
  * 範囲内のタイルは Overpass へ問い合わせずに即座に読み込める。範囲外や読み込み失敗は null を返し、呼び出し側が Overpass にフォールバックする。
  */
 class StaticRoads {
-  private index: Promise<RoadIndex | null> | null = null;
-  private packs = new Map<string, Promise<PackWay[] | null>>();
-  private base = ((import.meta as any).env?.BASE_URL as string | undefined) ?? '/';
-
-  private async fetchBytes(url: string): Promise<Uint8Array> {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${res.status}`);
-    let buf = new Uint8Array(await res.arrayBuffer());
-    if (buf[0] === 0x1f && buf[1] === 0x8b) { // gzip(サーバーが自動展開した場合はこの分岐に入らない)
-      buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-    }
-    return buf;
-  }
-
-  private getIndex(): Promise<RoadIndex | null> {
-    this.index ??= this.fetchBytes(`${this.base}roads/index.json`).then((b) => JSON.parse(new TextDecoder().decode(b)) as RoadIndex).catch(() => null);
-    return this.index;
-  }
-
-  private getPack(key: string): Promise<PackWay[] | null> {
-    let p = this.packs.get(key);
-    if (!p) {
-      p = this.fetchBytes(`${this.base}roads/${key}.json.gz`).then((b) => {
-        const data = JSON.parse(new TextDecoder().decode(b)) as { ways: [number, string, Record<string, string>, number[]][] };
-        return data.ways.map(([id, hw, tags, flat]) => {
-          const geometry: { lat: number; lon: number }[] = [];
-          let la = 0, lo = 0, minA = 90, minO = 180, maxA = -90, maxO = -180;
-          for (let i = 0; i < flat.length; i += 2) {
-            la += flat[i]; lo += flat[i + 1];
-            const a = la / 1e6, o = lo / 1e6;
-            geometry.push({ lat: a, lon: o });
-            if (a < minA) minA = a; if (a > maxA) maxA = a; if (o < minO) minO = o; if (o > maxO) maxO = o;
-          }
-          return { id, tags: { ...tags, highway: hw }, geometry, box: [minA, minO, maxA, maxO] } as PackWay;
-        });
-      }).catch(() => null);
-      this.packs.set(key, p);
-    }
-    return p;
-  }
+  private store = new PackStore<PackWay[]>('roads', '.json.gz', decodeRoadPack);
 
   /** タイルに触れる道路。対象範囲外・失敗なら null */
   async waysForTile(tx: number, ty: number): Promise<OverpassWay[] | null> {
-    const idx = await this.getIndex();
-    if (!idx) return null;
-    const b = tileBounds(tx, ty);
-    const [s, w, n, e] = idx.bbox;
-    if (b.s < s || b.n > n || b.w < w || b.e > e) return null;
-    const key = `${Math.floor(tx / idx.packTiles)}_${Math.floor(ty / idx.packTiles)}`;
-    if (!idx.packs.includes(key)) return [];
-    const pack = await this.getPack(key);
-    if (!pack) return null;
-    const m = 0.0004;
+    let pack: PackWay[] | null | undefined;
+    try { pack = await this.store.packForTile(tx, ty); } catch { return null; } // 取得失敗 → Overpass で代替
+    if (pack === undefined) return null;
+    if (pack === null) return [];
+    const b = tileBounds(tx, ty), m = 0.0004;
     return pack.filter((x) => x.box[2] >= b.s - m && x.box[0] <= b.n + m && x.box[3] >= b.w - m && x.box[1] <= b.e + m);
   }
 }

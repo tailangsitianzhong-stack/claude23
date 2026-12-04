@@ -7,6 +7,9 @@ import { CARS, carById } from '../src/cars.ts';
 import { Terrain, decodeDem } from '../src/terrain.ts';
 import { bridgeHeight } from '../src/bridge.ts';
 import { roadWidth, wayInfoOf } from '../src/roads.ts';
+import { BuildingCollider, circleVsPolygon, decodeBuildingPack, type Building } from '../src/buildings.ts';
+import { readFileSync, readdirSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 
 const ctl = (o: Partial<Controls> = {}): Controls => ({ throttle: 0, brake: 0, steer: 0, handbrake: false, ...o });
 const run = (v: Vehicle, sec: number, c: Controls, net: RoadNetwork | null = null) => { for (let i = 0; i < sec * 60; i++) v.update(1 / 60, c, net); };
@@ -100,5 +103,59 @@ const flat = new Vehicle(carById('compact')); flat.place(0, 0, 0); flat.speed = 
 const down = new Vehicle(carById('compact')); down.place(0, 0, 0); down.speed = 15;
 for (let i = 0; i < 120; i++) { up.update(1 / 60, ctl(), null, 0.1); flat.update(1 / 60, ctl(), null, 0); down.update(1 / 60, ctl(), null, -0.1); }
 assert.ok(up.speed < flat.speed - 1 && down.speed > flat.speed + 1, `up=${up.speed} flat=${flat.speed} down=${down.speed}`);
+
+// ---- 建物 ----
+// 10m四方の建物(反時計回り): 原点の南西角 (0,0)-(10,10)
+const sq = { xs: [0, 10, 10, 0], ys: [0, 0, 10, 10] };
+assert.equal(circleVsPolygon(-2, 5, 1, sq.xs, sq.ys), null, '離れていれば接触なし');
+const bc1 = circleVsPolygon(-0.5, 5, 1, sq.xs, sq.ys)!; // 西の壁に0.5mめり込み
+assert.ok(bc1 && Math.abs(bc1.depth - 0.5) < 1e-9 && Math.abs(bc1.nx + 1) < 1e-9 && Math.abs(bc1.ny) < 1e-9, JSON.stringify(bc1));
+const bc2 = circleVsPolygon(1, 5, 1, sq.xs, sq.ys)!; // 中心が建物の中 → 西へ2m押し出す
+assert.ok(bc2 && Math.abs(bc2.dx + 2) < 1e-9 && Math.abs(bc2.nx + 1) < 1e-9, JSON.stringify(bc2));
+
+const mkB = (xs: number[], ys: number[], tile = 't'): Building => ({
+  xs: Float64Array.from(xs), ys: Float64Array.from(ys), height: 8, kind: 0, cx: 0, cy: 0,
+  minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys), tile, seed: 0,
+});
+const col = new BuildingCollider();
+col.addTile('a', [mkB([20, 30, 30, 20], [-10, -10, 10, 10])]); // 東に壁
+assert.ok(col.contact(19.5, 0, 1));
+// 正面衝突: 東向き(heading=π/2)に15m/sで壁へ → 壁の手前で止まり少し跳ね返る
+const hc = new Vehicle(carById('compact')); hc.roadClamp = false; hc.place(10, 0, Math.PI / 2); hc.speed = 15;
+let maxImpact = 0;
+for (let i = 0; i < 120; i++) { const st = Math.max(1, Math.ceil(Math.abs(hc.speed) / 60 / 0.4)); for (let k = 0; k < st; k++) { hc.update(1 / 60 / st, ctl({ throttle: 1 }), null); maxImpact = Math.max(maxImpact, hc.collide(col)); } }
+assert.ok(hc.x < 20 - 0.9 + 1e-6 + 2.1, `壁を抜けた x=${hc.x}`); // 前端の円が壁の手前
+assert.ok(maxImpact > 10, `impact=${maxImpact}`);
+// 高速(44m/s)でも細かく分ければ抜けない
+const fast = new Vehicle(carById('sports')); fast.roadClamp = false; fast.place(0, 0, Math.PI / 2); fast.speed = 44;
+for (let i = 0; i < 60; i++) { const st = Math.min(8, Math.max(1, Math.ceil(Math.abs(fast.speed) * 0.05 / 0.4))); for (let k = 0; k < st; k++) { fast.update(0.05 / st, ctl({ throttle: 1 }), null); fast.collide(col); } }
+assert.ok(fast.x < 20, `高速ですり抜けた x=${fast.x}`);
+// 斜めにかすると、止まらずに減速して壁沿いに進む
+const gl = new Vehicle(carById('compact')); gl.roadClamp = false; gl.place(18.2, -8, Math.PI / 2 - 1.2); gl.speed = 12; // ほぼ北向き、少し東へ
+for (let i = 0; i < 30; i++) { gl.update(1 / 60, ctl(), null); gl.collide(col); }
+assert.ok(gl.speed > 6 && gl.y > -3, `glancing speed=${gl.speed} y=${gl.y}`);
+// タイル単位の削除
+col.removeTile('a');
+assert.equal(col.contact(19.5, 0, 1), null); assert.equal(col.size, 0);
+
+// 同梱データ: 全パックをデコードして棟数・座標の妥当性を確認
+const bdir = new URL('../public/buildings/', import.meta.url);
+const idx = JSON.parse(readFileSync(new URL('index.json', bdir), 'utf8')) as { packs: string[] };
+let total = 0, nearCityHall = 0, maxH = 0;
+for (const key of idx.packs) {
+  const [px, py] = key.split('_').map(Number);
+  const bs = decodeBuildingPack(gunzipSync(readFileSync(new URL(`${key}.bin.gz`, bdir))), px, py);
+  total += bs.length;
+  for (const b of bs) {
+    if (Math.hypot(b.cx, b.cy) < 300) nearCityHall++;
+    maxH = Math.max(maxH, b.height);
+    if (b.xs.length < 3) throw new Error('頂点が3未満の建物');
+  }
+}
+assert.equal(total, 681660, `棟数 ${total}`);
+assert.ok(nearCityHall > 200, `京都市役所の周り300mの建物 ${nearCityHall}`);
+assert.ok(maxH > 30 && maxH < 300, `maxH=${maxH}`);
+console.log(`  buildings: ${total}棟, 市役所周辺 ${nearCityHall}棟, 最高 ${maxH}m`);
+assert.ok(readdirSync(bdir).length === idx.packs.length + 1);
 
 console.log('OK: all logic tests passed');

@@ -24,6 +24,18 @@ export class EngineSound {
     this.o1.start(); this.o2.start();
   }
 
+  /** 衝突音: 強さ(m/s)に応じたノイズのバースト */
+  crash(intensity: number): void {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, len = Math.floor(ctx.sampleRate * 0.35);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500 + Math.min(2500, intensity * 150);
+    const g = ctx.createGain(); g.gain.value = Math.min(0.6, 0.08 + intensity * 0.04);
+    src.connect(lp); lp.connect(g); g.connect(ctx.destination); src.start();
+  }
+
   toggleMute(): boolean {
     this.muted = !this.muted; localStorage.setItem('mute', this.muted ? '1' : '0'); return this.muted;
   }

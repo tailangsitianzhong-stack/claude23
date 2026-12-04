@@ -35,7 +35,10 @@ export class World {
   private sky: THREE.Mesh;
   roadTiles = 0;
 
-  constructor(private roads: RoadLoader, opts: { ring: number }) {
+  private roads: RoadLoader;
+
+  constructor(roads: RoadLoader, opts: { ring: number }) {
+    this.roads = roads;
     this.ring = opts.ring;
     const far = (this.ring + 0.6) * this.chunkSize;
     this.scene.fog = new THREE.Fog(HORIZON, far * 0.35, far);
@@ -113,19 +116,20 @@ export class World {
 
     const V = n + 1;
     const pos = new Float32Array(V * V * 3), nor = new Float32Array(V * V * 3), col = new Float32Array(V * V * 3);
-    const grass = new THREE.Color(0x6a8a45), farm = new THREE.Color(0x8a9468), forest = new THREE.Color(0x2f5a33), rock = new THREE.Color(0x857a68), c = new THREE.Color();
+    const grass = new THREE.Color(0x6a8a45), urban = new THREE.Color(0x8e8b83), forest = new THREE.Color(0x2f5a33), rock = new THREE.Color(0x857a68), c = new THREE.Color();
     for (let j = 0; j < V; j++) for (let i = 0; i < V; i++) {
       const k = (j * V + i) * 3, ht = h(i, j);
       pos[k] = i * st; pos[k + 1] = ht; pos[k + 2] = -(j * st);
       const dhdx = (h(i + 1, j) - h(i - 1, j)) / (2 * st), dhdn = (h(i, j + 1) - h(i, j - 1)) / (2 * st);
       const len = Math.hypot(dhdx, 1, dhdn);
       nor[k] = -dhdx / len; nor[k + 1] = 1 / len; nor[k + 2] = dhdn / len;
-      // 色: 低地は田畑/市街地風、標高が上がると森、急斜面は岩
+      // 色: 盆地の平地は市街地(灰色)、斜面は草地、標高が上がると森、急斜面は岩
       const slope = 1 - nor[k + 1];
       const wx = x0 + i * st, wy = y0 + j * st;
       const noise = (Math.sin(wx * 0.045) * Math.cos(wy * 0.037) + Math.sin(wx * 0.011 + wy * 0.017)) * 0.5;
       const f = Math.max(0, Math.min(1, (ht - 95) / 90));
-      c.copy(farm).lerp(grass, 0.5 + noise * 0.4).lerp(forest, f).lerp(rock, Math.max(0, Math.min(1, (slope - 0.06) * 5)) * 0.8);
+      const green = Math.max(0, Math.min(1, (slope - 0.004) * 60)) * 0.8 + Math.max(0, noise) * 0.25; // 平らなほど市街地
+      c.copy(urban).lerp(grass, Math.min(1, green)).lerp(forest, f).lerp(rock, Math.max(0, Math.min(1, (slope - 0.06) * 5)) * 0.8);
       const shade = 1 + noise * 0.06;
       col[k] = c.r * shade; col[k + 1] = c.g * shade; col[k + 2] = c.b * shade;
     }

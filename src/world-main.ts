@@ -8,6 +8,7 @@ import { EngineSound } from './audio.ts';
 import { CARS, carById, type CarSpec } from './cars.ts';
 import { SPOTS, type Spot } from './spots.ts';
 import { World, tx, tz } from './world.ts';
+import { BuildingLayer } from './world-buildings.ts';
 
 interface View { name: string; cockpit?: boolean; back: number; up: number; look: number; fov: number }
 const VIEWS: View[] = [
@@ -36,10 +37,15 @@ async function main() {
   const coarse = matchMedia('(pointer: coarse)').matches;
   const roads = new RoadLoader();
   const world = new World(roads, { ring: coarse ? 2 : 3 });
+  const buildings = new BuildingLayer(world.scene, world.terrain, coarse ? 550 : 900);
+  buildings.setAnisotropy(renderer.capabilities.getMaxAnisotropy());
   const car = new Vehicle(carById(params.get('car') ?? localStorage.getItem('car')));
+  // 自由走行(既定): 道路の外も走れて、建物が壁になる。OFFにすると道路の幅からはみ出さない
+  let freeDrive = localStorage.getItem('freeDrive') !== '0';
+  car.roadClamp = !freeDrive;
   const input = new Input();
   const sound = new EngineSound();
-  (window as any).__world = { world, car, roads, camera };
+  (window as any).__world = { world, car, roads, camera, buildings };
 
   // ---- 車モデル(three.js版: glTFの前方=+Z) ----
   const loader = new GLTFLoader();
@@ -64,7 +70,7 @@ async function main() {
   $('btnMenu').addEventListener('click', () => $('menu').classList.toggle('open'));
 
   let viewIdx = Number(localStorage.getItem('wview') ?? 0) % VIEWS.length;
-  let camHeading = 0, pitch = 0, roll = 0, ready = false;
+  let camHeading = 0, pitch = 0, roll = 0, ready = false, shake = 0, camDist = VIEWS[viewIdx].back;
   let flashMsg = '', flashUntil = 0;
   const flash = (m: string) => { flashMsg = m; flashUntil = performance.now() + 1800; };
 
@@ -89,7 +95,11 @@ async function main() {
     car.z = world.heightAt(car.x, car.y);
     // 地形チャンクが用意できるまで待つ
     const t0 = performance.now();
-    while (!world.hasChunkAt(car.x, car.y) && performance.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 100));
+    while ((!world.hasChunkAt(car.x, car.y) || !buildings.readyAt(car.x, car.y)) && performance.now() - t0 < 15000) {
+      buildings.update(car.x, car.y);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    car.collide(buildings.collider); // 道路データと建物が重なっている場所でも建物の外から始める
     hideOverlay();
     ready = true;
   }
@@ -105,13 +115,17 @@ async function main() {
 
   spotSel.addEventListener('change', () => { store('spot', spotSel.value); spotSel.blur(); void startAt(SPOTS[Number(spotSel.value)]); });
   carSel.addEventListener('change', () => { const s = carById(carSel.value); store('car', s.id); car.setSpec(s); void setCarModel(s); carSel.blur(); });
-  const reset = () => snapToRoad(400);
-  const cycleView = () => { viewIdx = (viewIdx + 1) % VIEWS.length; store('wview', viewIdx); flash(`視点: ${VIEWS[viewIdx].name}`); };
+  const reset = () => { snapToRoad(400); car.collide(buildings.collider); };
+  const cycleView = () => { viewIdx = (viewIdx + 1) % VIEWS.length; camDist = VIEWS[viewIdx].back; store('wview', viewIdx); flash(`視点: ${VIEWS[viewIdx].name}`); };
   const toggleSound = () => flash(sound.toggleMute() ? '音: OFF' : '音: ON');
+  const labelFree = () => { $('btnFree').textContent = freeDrive ? '道路の外: 走れる (F)' : '道路の外: 走れない (F)'; };
+  const toggleFree = () => { freeDrive = !freeDrive; car.roadClamp = !freeDrive; store('freeDrive', freeDrive ? '1' : '0'); labelFree(); flash(freeDrive ? '自由走行: 建物が壁になります' : '道路からはみ出さないモード'); };
+  labelFree();
+  $('btnFree').addEventListener('click', toggleFree);
   $('btnReset').addEventListener('click', reset);
   $('btnView').addEventListener('click', cycleView);
   $('btnSound').addEventListener('click', toggleSound);
-  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); };
+  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); else if (code === 'KeyF') toggleFree(); };
 
   const kmh = $('kmh'), gearEl = $('gear'), status = $('status'), cockpit = $('cockpit'), wheel = $('wheel');
   const tmp = new THREE.Vector3();
@@ -125,7 +139,20 @@ async function main() {
     if (ready) {
       // 物理: 勾配で加減速
       const g = sampleGround();
-      car.update(dt, input.read(), roads.network, Math.sin(g.pitch));
+      // すり抜け防止: 1回の移動が0.4m以下になるよう細かく分けて計算し、毎回建物から押し出す
+      const ctl = input.read();
+      const steps = Math.min(8, Math.max(1, Math.ceil((Math.abs(car.speed) * dt) / 0.4)));
+      let impact = 0;
+      for (let i = 0; i < steps; i++) {
+        car.update(dt / steps, ctl, roads.network, Math.sin(g.pitch));
+        impact = Math.max(impact, car.collide(buildings.collider));
+      }
+      if (impact > 1.2) {
+        sound.crash(impact);
+        shake = Math.max(shake, Math.min(1, impact / 10));
+        if (impact > 6) flash('ガシャン！');
+      }
+      shake *= Math.exp(-5 * dt);
       const g2 = sampleGround();
       const dz = g2.zc - car.z;
       car.z = Math.abs(dz) > 2.5 ? g2.zc : car.z + dz * Math.min(1, 18 * dt); // 橋の乗り降りなど大きな段差は即座に追従
@@ -159,16 +186,30 @@ async function main() {
         camera.rotation.set(pitch * 0.9 - brake, -car.heading, -roll * 0.6);
       } else {
         const f = fwdOf(camHeading);
-        camera.position.set(tx(car.x - f.x * view.back), car.z + view.up, tz(car.y - f.y * view.back));
-        const gy = world.heightAt(car.x - f.x * view.back, car.y - f.y * view.back) + 1;
+        // 車とカメラの間に建物があれば、建物の手前までカメラを寄せる（建物より高い位置なら寄せない）
+        let allowed = view.back;
+        for (let d = 1.5; d <= view.back; d += 0.75) {
+          const k = buildings.collider.contact(car.x - f.x * d, car.y - f.y * d, 0.5);
+          if (k && (k.height ?? 99) + 0.5 > (view.up * d) / view.back) { allowed = Math.max(1.5, d - 0.75); break; }
+        }
+        camDist = allowed < camDist ? allowed : camDist + (allowed - camDist) * Math.min(1, 3 * dt);
+        const cd = camDist, cu = (view.up * cd) / view.back;
+        camera.position.set(tx(car.x - f.x * cd), car.z + cu, tz(car.y - f.y * cd));
+        const gy = world.heightAt(car.x - f.x * cd, car.y - f.y * cd) + 1;
         if (camera.position.y < gy) camera.position.y = gy;
         tmp.set(tx(car.x), car.z + view.look, tz(car.y));
         camera.up.set(0, 1, 0);
         camera.lookAt(tmp);
       }
+      if (shake > 0.01) {
+        const j = () => (Math.random() * 2 - 1) * shake;
+        camera.position.x += j() * 0.12; camera.position.y += j() * 0.12; camera.position.z += j() * 0.12;
+        camera.rotation.z += j() * 0.03;
+      }
       cockpit.hidden = !view.cockpit;
       if (view.cockpit) wheel.style.transform = `rotate(${(car.steerAngle / car.spec.maxSteer) * 220}deg)`;
       world.update(car.x, car.y, camera.position);
+      buildings.update(car.x, car.y);
     }
     renderer.render(world.scene, camera);
 
@@ -178,7 +219,7 @@ async function main() {
       kmh.textContent = String(Math.round(Math.abs(car.speed) * 3.6));
       gearEl.textContent = car.gear; gearEl.className = car.gear === 'R' ? 'r' : '';
       status.textContent = performance.now() < flashUntil ? flashMsg
-        : roads.lastError ? `⚠ ${roads.lastError}` : roads.pending > 0 ? '道路データ読み込み中…' : car.onRoad ? '' : '道路から離れています (Rで戻る)';
+        : roads.lastError ? `⚠ ${roads.lastError}` : roads.pending > 0 ? '道路データ読み込み中…' : car.onRoad || freeDrive ? '' : '道路から離れています (Rで戻る)';
     }
     requestAnimationFrame(frame);
   }
