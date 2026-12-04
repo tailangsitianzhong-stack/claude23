@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#101418" />
+  <title>京都ドライブ — 3Dの街を走ろう</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="hud">
+    <div id="speed"><b id="kmh">0</b><span>km/h</span></div>
+    <div id="status"></div>
+    <div id="menu">
+      <select id="spotSelect" aria-label="スタート地点"></select>
+      <button id="btnReset" type="button">道路に戻る (R)</button>
+      <button id="btnView" type="button">視点 (C)</button>
+      <button id="btnOrient" type="button">車の向き調整</button>
+    </div>
+  </div>
+
+  <div id="touch">
+    <div class="pad left">
+      <button data-btn="left" aria-label="左">◀</button>
+      <button data-btn="right" aria-label="右">▶</button>
+    </div>
+    <div class="pad right">
+      <button data-btn="brake" aria-label="ブレーキ/バック">B</button>
+      <button data-btn="gas" class="gas" aria-label="アクセル">GO</button>
+    </div>
+  </div>
+
+  <div id="help">矢印キー/WASD: 運転 ・ Space: ハンドブレーキ ・ C: 視点 ・ R: 道路に戻る</div>
+
+  <div id="overlay" class="show">
+    <div class="card">
+      <h1>京都ドライブ</h1>
+      <p id="overlayMsg">読み込み中…</p>
+      <form id="keyForm" hidden>
+        <p class="small">Google Maps Platform の API キーを入力してください（このブラウザ内にだけ保存されます）。</p>
+        <input id="keyInput" type="password" placeholder="AIza..." autocomplete="off" required />
+        <button type="submit">保存して開始</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
