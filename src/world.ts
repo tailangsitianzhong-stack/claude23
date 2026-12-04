@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { Terrain } from './terrain.ts';
-import { RoadLoader, tileBounds, type WayInfo } from './roads.ts';
-import { toLocal } from './geo.ts';
+import { RoadLoader, type WayInfo } from './roads.ts';
 import { bridgeHeight, cumulative } from './bridge.ts';
 
 // ローカル座標(x東, y北 m) → three.js (X東, Y上, Z=-北)
@@ -150,10 +149,10 @@ export class World {
 
   // ---- 道路メッシュ ----
   private async buildRoadTile(tileKey: string, ways: WayInfo[]): Promise<void> {
-    const [txi, tyi] = tileKey.split('_').map(Number);
-    const b = tileBounds(txi, tyi);
-    const p0 = toLocal(b.s, b.w), p1 = toLocal(b.n, b.e);
-    await this.terrain.ensureRect(p0.x - 60, p0.y - 60, p1.x + 60, p1.y + 60);
+    // 道路はタイルの外まで延びることがあるので、全ての道路を含む範囲の標高を読み込む
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const w of ways) for (const p of w.pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    await this.terrain.ensureRect(x0 - 20, y0 - 20, x1 + 20, y1 + 20);
 
     const acc: Record<RoadClass, { pos: number[]; idx: number[] }> = { major: { pos: [], idx: [] }, mid: { pos: [], idx: [] }, minor: { pos: [], idx: [] } };
     const line = { pos: [] as number[], uv: [] as number[], idx: [] as number[] };

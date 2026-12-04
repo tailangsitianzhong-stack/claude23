@@ -35,7 +35,22 @@
 - **道路**: OSM から取得した道路を、幅つきの帯(リボン)として地形に貼り付けて描画。幅は `width` > `lanes` > 道路種別の標準値で推定。大きい道路ほど手前に描き、2車線以上の双方向道路には中央線(破線)。
 - **橋・高架**: `bridge=yes`／`layer>0` の道路は、両端の地面を結んで中央を持ち上げ、その高さを当たり判定にも登録。橋の上と下の道路は現在の高さで見分ける。
 - **坂**: 車の4隅の路面高さから高さ・ピッチ・ロールを計算して車体が傾く。上り坂は減速、下り坂は加速。
-- **未実装（次の候補）**: 建物、川・水面、信号・一方通行の強制、道路の事前ダウンロード（今は走りながらOverpassから取得）。
+- **道路データは同梱済み**: 京都市域（lat 34.88–35.32, lng 135.42–135.88）の道路72,201本と信号2,760か所を `public/roads/`（0.04°四方のパック163個、合計約2.7MB）に収録。読み込み待ちなし・Overpass不要。範囲外は従来どおりOverpassから取得。
+- **未実装（次の候補）**: 建物、川・水面、信号・一方通行の強制。
+
+## 道路データの再生成（OSM → public/roads/）
+
+OSM の更新を取り込みたい時だけ実行（普段は不要）。
+
+```bash
+pip install osmium
+curl -o kansai.osm.pbf https://download.openstreetmap.fr/extracts/asia/japan/kansai-latest.osm.pbf   # 約400MB
+python3 scripts/build-roads.py kansai.osm.pbf public/roads                                           # 約30秒
+```
+
+- 対象範囲は `scripts/build-roads.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
+- 道路の種別・取得条件（private/駐車場通路を除外）は従来のOverpassクエリと同じ。
+- データ: © OpenStreetMap contributors（ODbL）。
 
 ## 動かし方
 
@@ -73,7 +88,8 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 | `src/world.ts` | 地形チャンク・道路メッシュ・空の生成 |
 | `src/terrain.ts` | 国土地理院の標高タイル読み込みと標高取得 |
 | `src/bridge.ts` | 橋・高架の路面高さ |
-| `src/roads.ts` | Overpass から3x3タイル先読み、Cache API に保存、空間グリッドで最近傍道路検索 |
+| `src/roads.ts` | 同梱の道路データ(優先)／Overpass(範囲外)から3x3タイル先読み、空間グリッドで最近傍道路検索 |
+| `scripts/build-roads.py` | OSMのPBFから `public/roads/` を生成 |
 | `src/vehicle.ts` | 運転物理（ペダル・AT・ステアリング）＋道路幅への押し戻し |
 | `src/cars.ts` | **車種の定義**（性能・視点位置・音）。ここに足せば車が増える |
 | `src/audio.ts` | エンジン音 |
@@ -93,7 +109,7 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 - **車の向き**: `Model3DElement` の座標系に合わせ、画面の「車の向き調整」ボタンで 1/8〜8/8 を切り替え、車が地面に立って進行方向を向く組を選ぶ（選択は保存される。`?o=3` のようにURLでも指定可）。
 - 標高オフセット: カメラが地面に埋まる/浮く場合は `src/main.ts` の `groundSmooth + 1.5` を調整。
 - 京都市の境界（市域外に出られない制限）は未実装。
-- 道路データは公開のOverpassサーバーから走りながら取得する。サーバーが混んでいる/落ちていると読み込みが遅れる（複数ミラーを順に試す）。ブラウザに保存されるので2回目以降は速い。
+- 京都市域外は、公開のOverpassサーバーから走りながら取得する（複数ミラーを順に試す。混雑時は遅い）。
 
 ## 次の候補
 友達との同時プレイ（PartyKit 等で位置を同期）、タイムアタック／チェックポイント、公開（GitHub Pages / Cloudflare Pages）。
