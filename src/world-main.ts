@@ -9,6 +9,9 @@ import { CARS, carById, type CarSpec } from './cars.ts';
 import { SPOTS, type Spot } from './spots.ts';
 import { World, tx, tz } from './world.ts';
 import { BuildingLayer } from './world-buildings.ts';
+import { WaterLayer } from './world-water.ts';
+import { SignalLayer } from './world-signals.ts';
+import { SignalSystem, isWrongWay } from './signals.ts';
 
 interface View { name: string; cockpit?: boolean; back: number; up: number; look: number; fov: number }
 const VIEWS: View[] = [
@@ -39,13 +42,17 @@ async function main() {
   const world = new World(roads, { ring: coarse ? 2 : 3 });
   const buildings = new BuildingLayer(world.scene, world.terrain, coarse ? 550 : 900);
   buildings.setAnisotropy(renderer.capabilities.getMaxAnisotropy());
+  const water = new WaterLayer(world.scene, world.terrain, coarse ? 1 : 1);
+  const signalSys = new SignalSystem();
+  roads.onSignals = (pts) => signalSys.add(pts);
+  const signalLayer = new SignalLayer(world.scene, world.terrain, signalSys, roads.network);
   const car = new Vehicle(carById(params.get('car') ?? localStorage.getItem('car')));
   // 自由走行(既定): 道路の外も走れて、建物が壁になる。OFFにすると道路の幅からはみ出さない
   let freeDrive = localStorage.getItem('freeDrive') !== '0';
   car.roadClamp = !freeDrive;
   const input = new Input();
   const sound = new EngineSound();
-  (window as any).__world = { world, car, roads, camera, buildings };
+  (window as any).__world = { world, car, roads, camera, buildings, water, signalSys, signalLayer };
 
   // ---- 車モデル(three.js版: glTFの前方=+Z) ----
   const loader = new GLTFLoader();
@@ -72,7 +79,10 @@ async function main() {
   let viewIdx = Number(localStorage.getItem('wview') ?? 0) % VIEWS.length;
   let camHeading = 0, pitch = 0, roll = 0, ready = false, shake = 0, camDist = VIEWS[viewIdx].back;
   let flashMsg = '', flashUntil = 0;
-  const flash = (m: string) => { flashMsg = m; flashUntil = performance.now() + 1800; };
+  const flash = (m: string, ms = 1800) => { flashMsg = m; flashUntil = performance.now() + ms; };
+  // 交通違反: 回数を数え、警告を出す
+  let violations = 0, wrongT = 0, wrongFlag = false, waterCool = 0;
+  const violation = (msg: string) => { violations++; $('violN').textContent = String(violations); $('viol').hidden = false; flash(msg, 3500); sound.warn(); };
 
   // 車の4隅の路面高さ → 高さ・ピッチ・ロール
   const fwdOf = (h: number) => ({ x: Math.sin(h), y: Math.cos(h) });
@@ -95,11 +105,12 @@ async function main() {
     car.z = world.heightAt(car.x, car.y);
     // 地形チャンクが用意できるまで待つ
     const t0 = performance.now();
-    while ((!world.hasChunkAt(car.x, car.y) || !buildings.readyAt(car.x, car.y)) && performance.now() - t0 < 15000) {
-      buildings.update(car.x, car.y);
+    while ((!world.hasChunkAt(car.x, car.y) || !buildings.readyAt(car.x, car.y) || !water.ready(car.x, car.y)) && performance.now() - t0 < 15000) {
+      buildings.update(car.x, car.y); water.update(car.x, car.y);
       await new Promise((r) => setTimeout(r, 100));
     }
-    car.collide(buildings.collider); // 道路データと建物が重なっている場所でも建物の外から始める
+    car.collide(buildings.collider); car.collide(water.collider); // 道路データと建物・水面が重なっている場所でも外から始める
+    violations = 0; $('violN').textContent = '0'; wrongT = 0; wrongFlag = false;
     hideOverlay();
     ready = true;
   }
@@ -146,13 +157,23 @@ async function main() {
       for (let i = 0; i < steps; i++) {
         car.update(dt / steps, ctl, roads.network, Math.sin(g.pitch));
         impact = Math.max(impact, car.collide(buildings.collider));
+        // 川・池は道路の上(橋・浅瀬)と、橋の上では通れる。それ以外は壁
+        if (!car.onRoad && car.z < world.heightAt(car.x, car.y) + 1.5 && car.collide(water.collider) > 0.5 && waterCool <= 0) { flash('川・池には入れません'); waterCool = 2; }
       }
+      waterCool -= dt;
       if (impact > 1.2) {
         sound.crash(impact);
         shake = Math.max(shake, Math.min(1, impact / 10));
         if (impact > 6) flash('ガシャン！');
       }
       shake *= Math.exp(-5 * dt);
+      // 交通ルール: 赤信号の停止線超え・一方通行の逆走
+      const tSec = now / 1000;
+      const rl = signalSys.checkRedLight(roads.network, car.x, car.y, car.heading, car.speed, tSec);
+      if (rl) violation('信号無視！ 赤信号で停止線を越えました');
+      if (isWrongWay(roads.network, car.x, car.y, car.heading, car.speed)) wrongT += dt; else { wrongT = 0; wrongFlag = false; }
+      if (wrongT > 1.5 && !wrongFlag) { wrongFlag = true; violation('逆走！ 一方通行の逆向きです'); }
+      signalLayer.update(car.x, car.y, tSec);
       const g2 = sampleGround();
       const dz = g2.zc - car.z;
       car.z = Math.abs(dz) > 2.5 ? g2.zc : car.z + dz * Math.min(1, 18 * dt); // 橋の乗り降りなど大きな段差は即座に追従
@@ -210,6 +231,7 @@ async function main() {
       if (view.cockpit) wheel.style.transform = `rotate(${(car.steerAngle / car.spec.maxSteer) * 220}deg)`;
       world.update(car.x, car.y, camera.position);
       buildings.update(car.x, car.y);
+      water.update(car.x, car.y);
     }
     renderer.render(world.scene, camera);
 

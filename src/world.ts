@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Terrain } from './terrain.ts';
 import { RoadLoader, type WayInfo } from './roads.ts';
 import { bridgeHeight, cumulative } from './bridge.ts';
+import { appendRibbon, type RibbonOut } from './ribbon.ts';
 
 // ローカル座標(x東, y北 m) → three.js (X東, Y上, Z=-北)
 export const tx = (x: number) => x;
@@ -21,6 +22,17 @@ function dashTexture(): THREE.Texture {
   return t;
 }
 
+/** 一方通行の矢印（上向き=進行方向、24mごとに1つ。長さ約5.6m×幅約1.5m） */
+function arrowTexture(): THREE.Texture {
+  const c = document.createElement('canvas'); c.width = 32; c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff';
+  g.beginPath(); g.moveTo(16, 105); g.lineTo(31, 135); g.lineTo(21, 135); g.lineTo(21, 165); g.lineTo(11, 165); g.lineTo(11, 135); g.lineTo(1, 135); g.closePath(); g.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export class World {
   readonly scene = new THREE.Scene();
   readonly terrain = new Terrain();
@@ -32,6 +44,7 @@ export class World {
   private groundMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private roadMats: Record<RoadClass, THREE.Material>;
   private lineMat: THREE.Material;
+  private arrowMat: THREE.Material;
   private sky: THREE.Mesh;
   roadTiles = 0;
 
@@ -67,6 +80,8 @@ export class World {
     const mk = (color: number, units: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: units });
     this.roadMats = { major: mk(0x3a3d42, -6), mid: mk(0x45484d, -5), minor: mk(0x53565a, -4) };
     this.lineMat = new THREE.MeshBasicMaterial({ map: dashTexture(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -8 });
+
+    this.arrowMat = new THREE.MeshBasicMaterial({ map: arrowTexture(), transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -9 });
 
     roads.onWays = (key, ways) => { void this.buildRoadTile(key, ways); };
   }
@@ -160,6 +175,7 @@ export class World {
 
     const acc: Record<RoadClass, { pos: number[]; idx: number[] }> = { major: { pos: [], idx: [] }, mid: { pos: [], idx: [] }, minor: { pos: [], idx: [] } };
     const line = { pos: [] as number[], uv: [] as number[], idx: [] as number[] };
+    const arrows = { pos: [] as number[], uv: [] as number[], idx: [] as number[] };
     const base: Record<RoadClass, number> = { major: 0.16, mid: 0.14, minor: 0.12 };
 
     for (const w of ways) {
@@ -173,7 +189,8 @@ export class World {
         this.roads.network.setWayHeights(w.id, cum.map((s) => bridgeH!(s) + base[cls]));
       }
       this.addRibbon(w, w.width, base[cls], bridgeH, acc[cls]);
-      if (w.width >= 5.8 && !w.oneway && cls !== 'minor') this.addRibbon(w, 0.16, base[cls] + 0.03, bridgeH, line, true);
+      if (w.width >= 5.8 && !w.oneway && cls !== 'minor') this.addRibbon(w, 0.16, base[cls] + 0.03, bridgeH, line, 10);
+      if (w.oneway && w.width >= 3 && w.highway !== 'motorway') this.addRibbon(w, Math.min(1.6, w.width * 0.45), base[cls] + 0.03, bridgeH, arrows, 24); // 一方通行の矢印
     }
 
     const group = new THREE.Group();
@@ -195,47 +212,18 @@ export class World {
       g.setIndex(new THREE.Uint32BufferAttribute(line.idx, 1));
       group.add(new THREE.Mesh(g, this.lineMat));
     }
+    if (arrows.idx.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(arrows.pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(arrows.uv, 2));
+      g.setIndex(new THREE.Uint32BufferAttribute(arrows.idx, 1));
+      group.add(new THREE.Mesh(g, this.arrowMat));
+    }
     this.scene.add(group);
     this.roadTiles++;
   }
 
-  /** 道路の中心線に沿った帯(リボン)を作る。地面に沿う道路は左右の端ごとに地形の高さへ貼り付ける */
-  private addRibbon(w: WayInfo, width: number, lift: number, bridgeH: ((s: number) => number) | null,
-    out: { pos: number[]; idx: number[]; uv?: number[] }, withUv = false): void {
-    // 約5m間隔に分割
-    const pts: { x: number; y: number; s: number }[] = [];
-    let s = 0;
-    for (let i = 0; i + 1 < w.pts.length; i++) {
-      const a = w.pts[i], b = w.pts[i + 1];
-      const L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.ceil(L / 5));
-      for (let k = 0; k < n; k++) pts.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n, s: s + (L * k) / n });
-      s += L;
-    }
-    const last = w.pts[w.pts.length - 1];
-    pts.push({ x: last.x, y: last.y, s });
-    if (pts.length < 2) return;
-
-    const half = width / 2, v0 = out.pos.length / 3;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i], pa = pts[Math.max(0, i - 1)], pb = pts[Math.min(pts.length - 1, i + 1)];
-      let tx_ = pb.x - pa.x, ty_ = pb.y - pa.y;
-      const tl = Math.hypot(tx_, ty_) || 1; tx_ /= tl; ty_ /= tl;
-      const nx = -ty_, ny = tx_; // 左向き法線
-      // 曲がり角では内側に食い込まないよう、前後の線分の向きで幅を補正
-      const d1x = p.x - pa.x, d1y = p.y - pa.y, d2x = pb.x - p.x, d2y = pb.y - p.y;
-      const l1 = Math.hypot(d1x, d1y), l2 = Math.hypot(d2x, d2y);
-      let miter = 1;
-      if (l1 > 1e-6 && l2 > 1e-6) { const cosA = (d1x * d2x + d1y * d2y) / (l1 * l2); miter = Math.min(1.8, 1 / Math.max(0.55, Math.sqrt((1 + cosA) / 2))); }
-      const lx = p.x + nx * half * miter, ly = p.y + ny * half * miter, rx = p.x - nx * half * miter, ry = p.y - ny * half * miter;
-      const hl = bridgeH ? bridgeH(p.s) : this.terrain.heightAt(lx, ly);
-      const hr = bridgeH ? bridgeH(p.s) : this.terrain.heightAt(rx, ry);
-      out.pos.push(lx, hl + lift, -ly, rx, hr + lift, -ry);
-      out.uv?.push(0, p.s / 10, 1, p.s / 10);
-    }
-    void withUv;
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const a = v0 + i * 2;
-      out.idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
-    }
+  private addRibbon(w: WayInfo, width: number, lift: number, bridgeH: ((s: number) => number) | null, out: RibbonOut, uvPeriod = 0): void {
+    appendRibbon(out, w.pts, width, lift, (x, y) => this.terrain.heightAt(x, y), bridgeH, uvPeriod);
   }
 }

@@ -6,6 +6,7 @@ export interface RoadHit {
   x: number; y: number; dist: number; halfWidth: number;
   dir: number; // 道路の向き(北=0,時計回り,rad)
   z: number; // 橋など高さが固定された区間の路面高さ。地面に沿う道路は NaN
+  oneway: boolean; // 一方通行(通行できる向きは dir)
 }
 
 /** 道路1本分（描画・当たり判定用の情報） */
@@ -41,12 +42,13 @@ export function roadWidth(tags: Record<string, string>): number {
   return BASE_WIDTH[tags.highway ?? ''] ?? 4.5;
 }
 
-export function wayInfoOf(id: number, tags: Record<string, string>, pts: { x: number; y: number }[]): WayInfo {
+export function wayInfoOf(id: number, tags: Record<string, string>, ptsIn: { x: number; y: number }[]): WayInfo {
   const width = roadWidth(tags);
+  const pts = tags.oneway === '-1' ? [...ptsIn].reverse() : ptsIn; // oneway=-1 は点の並びと逆向き → 並びを反転して「点の並び = 通行方向」にそろえる
   const layer = parseInt(tags.layer ?? '0', 10) || 0;
   return {
     id, pts, tags, highway: tags.highway ?? '', width, halfWidth: width / 2 + 0.4,
-    oneway: tags.oneway === 'yes' || tags.oneway === '-1' || tags.junction === 'roundabout',
+    oneway: tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === '-1' || tags.junction === 'roundabout',
     bridge: (!!tags.bridge && tags.bridge !== 'no') || layer > 0 && !tags.tunnel, layer,
   };
 }
@@ -55,7 +57,7 @@ export function wayInfoOf(id: number, tags: Record<string, string>, pts: { x: nu
 export class RoadNetwork {
   private ax: number[] = []; private ay: number[] = []; private bx: number[] = []; private by: number[] = [];
   private hw: number[] = [];
-  private za: number[] = []; private zb: number[] = [];
+  private za: number[] = []; private zb: number[] = []; private ow: boolean[] = [];
   private wayRange = new Map<number, { start: number; n: number }>();
   private grid = new Map<number, number[]>();
   private seenWays = new Set<number>();
@@ -64,10 +66,10 @@ export class RoadNetwork {
 
   private key(cx: number, cy: number): number { return (cx + 32768) * 65536 + (cy + 32768); }
 
-  addSegment(ax: number, ay: number, bx: number, by: number, halfWidth: number): void {
+  addSegment(ax: number, ay: number, bx: number, by: number, halfWidth: number, oneway = false): void {
     const i = this.ax.length;
     this.ax.push(ax); this.ay.push(ay); this.bx.push(bx); this.by.push(by); this.hw.push(halfWidth);
-    this.za.push(NaN); this.zb.push(NaN);
+    this.za.push(NaN); this.zb.push(NaN); this.ow.push(oneway);
     const x0 = Math.floor(Math.min(ax, bx) / CELL), x1 = Math.floor(Math.max(ax, bx) / CELL);
     const y0 = Math.floor(Math.min(ay, by) / CELL), y1 = Math.floor(Math.max(ay, by) / CELL);
     for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
@@ -79,11 +81,11 @@ export class RoadNetwork {
 
   hasWay(id: number): boolean { return this.seenWays.has(id); }
 
-  addWay(id: number, pts: { x: number; y: number }[], halfWidth: number): boolean {
+  addWay(id: number, pts: { x: number; y: number }[], halfWidth: number, oneway = false): boolean {
     if (this.seenWays.has(id)) return false;
     this.seenWays.add(id);
     const start = this.ax.length;
-    for (let i = 0; i + 1 < pts.length; i++) this.addSegment(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, halfWidth);
+    for (let i = 0; i + 1 < pts.length; i++) this.addSegment(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, halfWidth, oneway);
     this.wayRange.set(id, { start, n: Math.max(0, pts.length - 1) });
     return true;
   }
@@ -132,7 +134,7 @@ export class RoadNetwork {
     let t = len2 > 0 ? ((x - this.ax[i]) * dx + (y - this.ay[i]) * dy) / len2 : 0;
     t = Math.max(0, Math.min(1, t));
     const px = this.ax[i] + dx * t, py = this.ay[i] + dy * t;
-    return { x: px, y: py, dist: Math.hypot(x - px, y - py), halfWidth: this.hw[i], dir: Math.atan2(dx, dy), z: this.za[i] + (this.zb[i] - this.za[i]) * t };
+    return { x: px, y: py, dist: Math.hypot(x - px, y - py), halfWidth: this.hw[i], dir: Math.atan2(dx, dy), z: this.za[i] + (this.zb[i] - this.za[i]) * t, oneway: this.ow[i] };
   }
 
   /** (x,y) から半径 radius 以内で最も近い道路上の点 */
@@ -160,9 +162,11 @@ interface OverpassWay { id: number; tags?: Record<string, string>; geometry?: { 
 
 interface PackWay extends OverpassWay { box: [number, number, number, number] } // [minLat, minLon, maxLat, maxLon]
 
-function decodeRoadPack(bytes: Uint8Array): PackWay[] {
-  const data = JSON.parse(new TextDecoder().decode(bytes)) as { ways: [number, string, Record<string, string>, number[]][] };
-  return data.ways.map(([id, hw, tags, flat]) => {
+interface RoadPack { ways: PackWay[]; sig: [number, number][] } // sig = 信号の [緯度, 経度](1e-6度)
+
+function decodeRoadPack(bytes: Uint8Array): RoadPack {
+  const data = JSON.parse(new TextDecoder().decode(bytes)) as { ways: [number, string, Record<string, string>, number[]][]; sig?: [number, number][] };
+  const ways = data.ways.map(([id, hw, tags, flat]) => {
     const geometry: { lat: number; lon: number }[] = [];
     let la = 0, lo = 0, minA = 90, minO = 180, maxA = -90, maxO = -180;
     for (let i = 0; i < flat.length; i += 2) {
@@ -173,6 +177,7 @@ function decodeRoadPack(bytes: Uint8Array): PackWay[] {
     }
     return { id, tags: { ...tags, highway: hw }, geometry, box: [minA, minO, maxA, maxO] } as PackWay;
   });
+  return { ways, sig: data.sig ?? [] };
 }
 
 /**
@@ -180,16 +185,21 @@ function decodeRoadPack(bytes: Uint8Array): PackWay[] {
  * 範囲内のタイルは Overpass へ問い合わせずに即座に読み込める。範囲外や読み込み失敗は null を返し、呼び出し側が Overpass にフォールバックする。
  */
 class StaticRoads {
-  private store = new PackStore<PackWay[]>('roads', '.json.gz', decodeRoadPack);
+  private store = new PackStore<RoadPack>('roads', '.json.gz', decodeRoadPack);
+  private sigSeen = new Set<string>();
 
   /** タイルに触れる道路。対象範囲外・失敗なら null */
-  async waysForTile(tx: number, ty: number): Promise<OverpassWay[] | null> {
-    let pack: PackWay[] | null | undefined;
+  async waysForTile(tx: number, ty: number, onSignals?: (pts: { x: number; y: number }[]) => void): Promise<OverpassWay[] | null> {
+    let pack: RoadPack | null | undefined;
     try { pack = await this.store.packForTile(tx, ty); } catch { return null; } // 取得失敗 → Overpass で代替
     if (pack === undefined) return null;
     if (pack === null) return [];
+    if (onSignals) { // この信号はまだ登録していないものだけ通知
+      const fresh = pack.sig.filter(([la, lo]) => { const k = `${la}_${lo}`; if (this.sigSeen.has(k)) return false; this.sigSeen.add(k); return true; });
+      if (fresh.length) onSignals(fresh.map(([la, lo]) => toLocal(la / 1e6, lo / 1e6)));
+    }
     const b = tileBounds(tx, ty), m = 0.0004;
-    return pack.filter((x) => x.box[2] >= b.s - m && x.box[0] <= b.n + m && x.box[3] >= b.w - m && x.box[1] <= b.e + m);
+    return pack.ways.filter((x) => x.box[2] >= b.s - m && x.box[0] <= b.n + m && x.box[3] >= b.w - m && x.box[1] <= b.e + m);
   }
 }
 
@@ -203,6 +213,9 @@ export class RoadLoader {
   private statics = new StaticRoads();
   /** 同梱データから読めたタイル数 / Overpassから取得したタイル数（確認用） */
   stats = { static: 0, live: 0 };
+  /** 同梱データにある信号の位置(ローカル座標)。読み込んだパックの分だけ増える */
+  signals: { x: number; y: number }[] = [];
+  onSignals: ((pts: { x: number; y: number }[]) => void) | null = null;
   pending = 0;
   lastError: string | null = null;
   /** タイルを取り込んだ時に、新しく追加された道路を通知する（描画側が道路メッシュを作る） */
@@ -252,7 +265,7 @@ export class RoadLoader {
   }
 
   private async getTileData(tx: number, ty: number): Promise<OverpassWay[]> {
-    const local = await this.statics.waysForTile(tx, ty);
+    const local = await this.statics.waysForTile(tx, ty, (pts) => { this.signals.push(...pts); this.onSignals?.(pts); });
     if (local) { this.stats.static++; return local; }
     this.stats.live++;
     const cacheKey = new Request(`https://kyoto-drive.local/roads/v1/${tx}_${ty}`);
@@ -285,7 +298,7 @@ export class RoadLoader {
     for (const w of ways) {
       if (!w.geometry || this.network.hasWay(w.id)) continue;
       const info = wayInfoOf(w.id, { ...w.tags }, w.geometry.map((g) => toLocal(g.lat, g.lon)));
-      this.network.addWay(w.id, info.pts, info.halfWidth);
+      this.network.addWay(w.id, info.pts, info.halfWidth, info.oneway);
       added.push(info);
     }
     if (added.length) this.onWays?.(tileKey, added);

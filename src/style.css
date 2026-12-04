@@ -69,3 +69,6 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #credit { position: fixed; right: 8px; bottom: 4px; font-size: 10px; opacity: .6; z-index: 4; pointer-events: none; }
 #menu a.link { color: var(--fg); text-align: center; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.18); text-decoration: none; font-size: 13px; }
+
+#viol { background: rgba(190,40,40,.85); padding: 6px 12px; border-radius: 12px; font-size: 13px; font-weight: 700; }
+#viol[hidden] { display: none; }

@@ -40,7 +40,11 @@
 - **建物**: 京都市域の建物68.2万棟（OSM）を `public/buildings/`（バイナリ、パック119個・約10MB）に同梱。車の周り約0.9km（スマホは約0.55km）のタイルだけメッシュ化し、遠いものは破棄。窓のテクスチャと種別ごとの色（住宅・商業・寺社・工場・小屋・公共）。高さは `height` > `building:levels` > 種別と床面積からの推定（タグ付きは約5%）。
 - **衝突**: 車体を前後に並べた円で近似し、建物の外形から押し出す。正面衝突は止まって少し跳ね返り、斜めにかすると壁に沿って向きを変えながら減速。高速でもすり抜けないよう1フレームを最大8分割。衝突音と画面の揺れつき。三人称カメラは建物に埋まらないよう車に寄る。
 - **自由走行（既定）**: 道路の外も走れて、建物が壁になる（道路の外は抵抗が大きい）。`F` キー／メニューで「道路の幅からはみ出さない」モードに切替。
-- **未実装（次の候補）**: 川・水面、信号・一方通行の強制、屋根の形（今は平ら）。
+- **川・池・水路**: 京都市域の水面ポリゴン1,530と水路(川・運河・小川)5,360本を `public/water/`（約4.7MB）に同梱。水面は地形の高さに貼り付けて描画（川は堤防の高さの平らな面）。水面の外形は当たり判定になり、川・池には入れない。ただし**道路の上（橋・浅瀬）と、橋の上は通れる**。小川(幅の細い水路)は描画のみで通れる。
+- **信号**: 同梱の信号2,760か所を、接する道路の向きから「2方向を交互に青(60秒周期: 青25秒→黄3秒→全赤2秒→交差方向…)」で制御。歩行者用など1方向のみの信号は青40秒→黄3秒→赤17秒。信号ごとに周期をずらしてある。支柱と灯器(左=緑/中=黄/右=赤)を車の周り450mだけ描画。
+- **交通ルール違反**: 赤信号で停止線(交差点の中心の6.5m手前)を越える、一方通行を1.5秒以上逆走すると、警告音・画面メッセージ・「違反」カウンタが増える（衝突のように物理的には止めない）。黄色・停止線の手前で止まった場合・曲がる車は対象外。逆走は周りの道路が全て一方通行で逆向きの時だけ（双方向の道路との交差点では出ない）。
+- **一方通行**: 路面に矢印（24mごと）。`oneway=-1` は点の並びを反転して扱う。ロータリーは一方通行扱い。
+- **未実装（次の候補）**: 屋根の形（今は平ら）、他の車・歩行者（交通）、一方通行や信号を物理的に強制するモード、夜間・天候。
 
 ## 道路データの再生成（OSM → public/roads/）
 
@@ -58,7 +62,13 @@ python3 scripts/build-roads.py kansai.osm.pbf public/roads                      
 python3 scripts/build-buildings.py kansai.osm.pbf public/buildings
 ```
 
-- 対象範囲は `scripts/build-roads.py` / `scripts/build-buildings.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
+水面も同様（約40秒）:
+
+```bash
+python3 scripts/build-water.py kansai.osm.pbf public/water
+```
+
+- 対象範囲は `scripts/build-roads.py` / `scripts/build-buildings.py` / `scripts/build-water.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
 - 道路の種別・取得条件（private/駐車場通路を除外）は従来のOverpassクエリと同じ。
 - データ: © OpenStreetMap contributors（ODbL）。
 
@@ -102,6 +112,11 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 | `src/world-buildings.ts` | 建物メッシュの生成・読み込み/破棄 |
 | `src/packs.ts` | 同梱データ(パック)の共通読み込み |
 | `scripts/build-buildings.py` | OSMのPBFから `public/buildings/` を生成 |
+| `scripts/build-water.py` | OSMのPBFから `public/water/` を生成 |
+| `src/water.ts` / `src/world-water.ts` | 水面データのデコード／水面・水路メッシュと当たり判定 |
+| `src/signals.ts` | 信号の周期・向きの決定・赤信号の通過判定・逆走判定 |
+| `src/world-signals.ts` | 信号機（支柱・灯器・ランプ）の描画 |
+| `src/ribbon.ts` | 道路・水路・路面標示の帯メッシュ |
 | `src/roads.ts` | 同梱の道路データ(優先)／Overpass(範囲外)から3x3タイル先読み、空間グリッドで最近傍道路検索 |
 | `scripts/build-roads.py` | OSMのPBFから `public/roads/` を生成 |
 | `src/vehicle.ts` | 運転物理（ペダル・AT・ステアリング）＋道路幅への押し戻し |

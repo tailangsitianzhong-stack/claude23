@@ -24,6 +24,18 @@ export class EngineSound {
     this.o1.start(); this.o2.start();
   }
 
+  /** 交通違反の警告音(ピッ・ピッ) */
+  warn(): void {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    for (const dt of [0, 0.22]) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.18, t + dt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.16);
+      o.connect(g); g.connect(ctx.destination); o.start(t + dt); o.stop(t + dt + 0.18);
+    }
+  }
+
   /** 衝突音: 強さ(m/s)に応じたノイズのバースト */
   crash(intensity: number): void {
     if (!this.ctx || this.muted) return;

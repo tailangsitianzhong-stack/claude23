@@ -8,6 +8,8 @@ import { Terrain, decodeDem } from '../src/terrain.ts';
 import { bridgeHeight } from '../src/bridge.ts';
 import { roadWidth, wayInfoOf } from '../src/roads.ts';
 import { BuildingCollider, circleVsPolygon, decodeBuildingPack, type Building } from '../src/buildings.ts';
+import { SignalSystem, isWrongWay, lightOf } from '../src/signals.ts';
+import { decodeWaterPack } from '../src/water.ts';
 import { readFileSync, readdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 
@@ -157,5 +159,72 @@ assert.ok(nearCityHall > 200, `京都市役所の周り300mの建物 ${nearCityH
 assert.ok(maxH > 30 && maxH < 300, `maxH=${maxH}`);
 console.log(`  buildings: ${total}棟, 市役所周辺 ${nearCityHall}棟, 最高 ${maxH}m`);
 assert.ok(readdirSync(bdir).length === idx.packs.length + 1);
+
+// ---- 信号 ----
+// 灯色の周期: 2方向を交互に。同時に両方向が青になることはない
+for (let t = 0; t < 60; t += 0.5) {
+  const a = lightOf(2, 0, t, 0), b = lightOf(2, 1, t, 0);
+  assert.ok(!(a !== 'red' && b !== 'red'), `t=${t} 両方向が同時に青/黄`);
+}
+assert.equal(lightOf(2, 0, 10, 0), 'green'); assert.equal(lightOf(2, 0, 26, 0), 'yellow'); assert.equal(lightOf(2, 0, 40, 0), 'red');
+assert.equal(lightOf(2, 1, 40, 0), 'green'); assert.equal(lightOf(1, 0, 50, 0), 'red');
+assert.equal(lightOf(2, 0, 10, 60), 'green', 'offsetは周期でラップ');
+
+// 十字路: 南北の道と東西の道が(0,0)で交わる。信号は(0,0)
+const xnet = new RoadNetwork();
+xnet.addWay(10, [{ x: 0, y: -200 }, { x: 0, y: 200 }], 4);
+xnet.addWay(11, [{ x: -200, y: 0 }, { x: 200, y: 0 }], 4);
+const sys = new SignalSystem(); sys.add([{ x: 0, y: 0 }]); sys.signals[0].offset = 0;
+const sig = sys.signals[0];
+assert.deepEqual(sys.resolveAxes(sig, xnet)!.length, 2, '十字路は2方向');
+const gN = sys.groupFor(sig, 0), gE = sys.groupFor(sig, Math.PI / 2);
+assert.ok(gN >= 0 && gE >= 0 && gN !== gE, '南北と東西は別の方向');
+assert.equal(sys.groupFor(sig, Math.PI / 4 + 0.05), -1, '斜めの向きはどちらにも属さない');
+// 北向きに走って停止線を越える。信号が赤の時刻と青の時刻で結果が変わる
+const run1 = (tSec: number) => {
+  const s2 = new SignalSystem(); s2.add([{ x: 0, y: 0 }]); s2.signals[0].offset = 0; s2.resolveAxes(s2.signals[0], xnet);
+  let v = null;
+  for (let y = -40; y < 10; y += 0.25) v = s2.checkRedLight(xnet, 0, y, 0, 10, tSec) ?? v;
+  return v;
+};
+const gNorth = sys.groupFor(sig, 0);
+const tRed = gNorth === 0 ? 40 : 10, tGreen = gNorth === 0 ? 10 : 40; // 北向きの方向が赤/青になる時刻
+assert.ok(run1(tRed), '赤信号の停止線超えは違反'); assert.equal(run1(tGreen), null, '青信号は違反でない');
+// 停止して待てば違反にならない / 後退や超低速は対象外
+const s3 = new SignalSystem(); s3.add([{ x: 0, y: 0 }]); s3.signals[0].offset = 0; s3.resolveAxes(s3.signals[0], xnet);
+let none = null; for (let y = -40; y < -8; y += 0.25) none = s3.checkRedLight(xnet, 0, y, 0, 10, tRed) ?? none;
+assert.equal(none, null, '停止線の手前で止まれば違反なし');
+assert.equal(s3.checkRedLight(xnet, 0, -3, 0, 0.5, tRed), null);
+
+// 逆走: 北向きの一方通行(点の並び=通行方向)に、南向きで進入
+const onet = new RoadNetwork();
+onet.addWay(20, [{ x: 0, y: -100 }, { x: 0, y: 100 }], 4, true);
+assert.equal(isWrongWay(onet, 0, 0, 0, 10), false, '順方向は逆走でない');
+assert.equal(isWrongWay(onet, 0, 0, Math.PI, 10), true, '逆向きは逆走');
+assert.equal(isWrongWay(onet, 0, 0, 0, -10), true, '順向きでもバックで進めば逆走');
+assert.equal(isWrongWay(onet, 0, 0, Math.PI, 0.5), false, '停止中は対象外');
+assert.equal(isWrongWay(onet, 30, 0, Math.PI, 10), false, '道路の外は対象外');
+onet.addWay(21, [{ x: -100, y: 0 }, { x: 100, y: 0 }], 4, false); // 交差する双方向の道路の上では逆走扱いにしない
+assert.equal(isWrongWay(onet, 0, 0, Math.PI, 10), false);
+// oneway=-1 は点の並びを反転して、通行方向を合わせる
+const rev = wayInfoOf(30, { highway: 'residential', oneway: '-1' }, [{ x: 0, y: 0 }, { x: 0, y: 50 }]);
+assert.ok(rev.oneway && rev.pts[0].y === 50 && rev.pts[1].y === 0, '反転して南向き通行になる');
+
+// ---- 水面 ----
+const wdir = new URL('../public/water/', import.meta.url);
+const widx = JSON.parse(readFileSync(new URL('index.json', wdir), 'utf8')) as { packs: string[] };
+const polyIds = new Set<number>(), lineIds = new Set<number>(); let kamo = 0;
+for (const key of widx.packs) {
+  const [px, py] = key.split('_').map(Number);
+  const w = decodeWaterPack(gunzipSync(readFileSync(new URL(`${key}.bin.gz`, wdir))), px, py);
+  w.polys.forEach((p) => { polyIds.add(p.id); if (p.xs.length < 3) throw new Error('頂点不足'); if (p.minX > p.maxX) throw new Error('bbox'); });
+  w.lines.forEach((l) => { lineIds.add(l.id); if (l.pts.length < 2 || !(l.width > 0)) throw new Error('水路'); });
+  // 京都市役所の周り1.5km以内に水面・水路がある(鴨川・高瀬川・堀川など)
+  for (const l of w.lines) for (const q of l.pts) if (Math.hypot(q.x, q.y) < 1500) kamo++;
+  for (const pl of w.polys) for (let i = 0; i < pl.xs.length; i++) if (Math.hypot(pl.xs[i], pl.ys[i]) < 1500) kamo++;
+}
+assert.equal(polyIds.size, 1530, `水面 ${polyIds.size}`); assert.equal(lineIds.size, 5360, `水路 ${lineIds.size}`);
+assert.ok(kamo > 500, `市役所の周りの水面・水路の点 ${kamo}`);
+console.log(`  water: 面${polyIds.size} 線${lineIds.size}, 市役所の周りの点 ${kamo}`);
 
 console.log('OK: all logic tests passed');
