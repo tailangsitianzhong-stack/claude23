@@ -50,4 +50,11 @@ export class PackStore<T> {
     }
     return p;
   }
+
+  /** タイルを含むパックのキャッシュを手放す（次に必要になったら取り直す） */
+  evict(tx: number, ty: number): void {
+    void this.getIndex().then((idx) => {
+      if (idx) this.packs.delete(`${Math.floor(tx / idx.packTiles)}_${Math.floor(ty / idx.packTiles)}`);
+    });
+  }
 }

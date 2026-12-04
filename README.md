@@ -4,7 +4,7 @@
 
 | | 開き方 | 見た目 | 費用 |
 |---|---|---|---|
-| **自作ワールド版**（地形＋道路） | `/world.html` | 国土地理院の標高で作った地形と、OSMの道路。ゲーム風 | **完全無料・APIキー不要** |
+| **自作ワールド版** | `/world.html` | 国土地理院の標高で作った地形、OSMの道路、PLATEAUの建物。ゲーム風（建物の実写テクスチャも選べる） | **完全無料・APIキー不要** |
 | **Google 3D版** | `/`（index.html） | Google の写真のような3D街並み | 月の無料枠内（APIキー必要） |
 
 どちらも同じ運転ロジック・車・道路データを共有します。
@@ -26,6 +26,7 @@
 | ハンドブレーキ | Space | — |
 | 視点 / 道路に戻る / 音 | C / R / M | ☰ メニュー |
 | 道路の外を走る/走らない（自作ワールド版） | F | ☰ メニュー |
+| 建物の実写テクスチャ ON/OFF（自作ワールド版・PC向け） | T | ☰ メニュー |
 | 視点の高さ補正 | [ ] | ☰ メニュー |
 
 ゲームパッドも使えます（左スティック=ハンドル、RT/A=アクセル、LT/B=ブレーキ）。
@@ -37,14 +38,22 @@
 - **橋・高架**: `bridge=yes`／`layer>0` の道路は、両端の地面を結んで中央を持ち上げ、その高さを当たり判定にも登録。橋の上と下の道路は現在の高さで見分ける。
 - **坂**: 車の4隅の路面高さから高さ・ピッチ・ロールを計算して車体が傾く。上り坂は減速、下り坂は加速。
 - **道路データは同梱済み**: 京都市域（lat 34.88–35.32, lng 135.42–135.88）の道路72,201本と信号2,760か所を `public/roads/`（0.04°四方のパック163個、合計約2.7MB）に収録。読み込み待ちなし・Overpass不要。範囲外は従来どおりOverpassから取得。
-- **建物**: 京都市域の建物68.2万棟（OSM）を `public/buildings/`（バイナリ、パック119個・約10MB）に同梱。車の周り約0.9km（スマホは約0.55km）のタイルだけメッシュ化し、遠いものは破棄。窓のテクスチャと種別ごとの色（住宅・商業・寺社・工場・小屋・公共）。高さは `height` > `building:levels` > 種別と床面積からの推定（タグ付きは約5%）。
+- **建物**: 国交省の3D都市モデル **PLATEAU**（京都市・2025年度）の51.4万棟を主に、PLATEAU の範囲外（市外・未整備の場所）は OSM の16.7万棟で補完。合計68.2万棟を `public/buildings/`（0.008°のタイルごとのバイナリ1,238個・約35MB）に同梱。
+  - **LOD2 の9.5万棟は屋根・壁の実形状**（切妻・寄棟・段差など）。残りは外形を実測の高さまで押し出す（PLATEAU は全棟に実測の高さあり）。
+  - 当たり判定は PLATEAU の地面の外形（LOD2 の GroundSurface > LOD1 の底面）。
+  - 種別は PLATEAU の用途コード（業務・商業・住宅・官公庁・文教・工場など）。寺社は OSM の寺社の建物と重なるものを寺社にする。
+  - 車の周り約0.9km（スマホは約0.55km）のタイルだけメッシュ化し、遠いものはメッシュもデータも破棄。
+- **実写テクスチャ（PC向け・既定OFF、`T` キー）**: PLATEAU の「LOD2 テクスチャ付き」3D Tiles を、車の周り350m・最大4タイルだけ PLATEAU の配信サーバーから直接読む（同梱しない）。
+  - 1タイル約3〜16MB、テクスチャは 8192² を 4096² に縮小して GPU メモリを抑える（1タイル約85MB）。
+  - 建物ごとに自前の建物と同じ高さに置き直し、テクスチャのある建物だけ自前の建物と差し替える（テクスチャのない建物は自前の色付きのまま）。
+  - タイルの一覧は `public/plateau/bldg-tex.json`（9区・952タイル）。
 - **衝突**: 車体を前後に並べた円で近似し、建物の外形から押し出す。正面衝突は止まって少し跳ね返り、斜めにかすると壁に沿って向きを変えながら減速。高速でもすり抜けないよう1フレームを最大8分割。衝突音と画面の揺れつき。三人称カメラは建物に埋まらないよう車に寄る。
 - **自由走行（既定）**: 道路の外も走れて、建物が壁になる（道路の外は抵抗が大きい）。`F` キー／メニューで「道路の幅からはみ出さない」モードに切替。
 - **川・池・水路**: 京都市域の水面ポリゴン1,530と水路(川・運河・小川)5,360本を `public/water/`（約4.7MB）に同梱。水面は地形の高さに貼り付けて描画（川は堤防の高さの平らな面）。水面の外形は当たり判定になり、川・池には入れない。ただし**道路の上（橋・浅瀬）と、橋の上は通れる**。小川(幅の細い水路)は描画のみで通れる。
 - **信号**: 同梱の信号2,760か所を、接する道路の向きから「2方向を交互に青(60秒周期: 青25秒→黄3秒→全赤2秒→交差方向…)」で制御。歩行者用など1方向のみの信号は青40秒→黄3秒→赤17秒。信号ごとに周期をずらしてある。支柱と灯器(左=緑/中=黄/右=赤)を車の周り450mだけ描画。
 - **交通ルール違反**: 赤信号で停止線(交差点の中心の6.5m手前)を越える、一方通行を1.5秒以上逆走すると、警告音・画面メッセージ・「違反」カウンタが増える（衝突のように物理的には止めない）。黄色・停止線の手前で止まった場合・曲がる車は対象外。逆走は周りの道路が全て一方通行で逆向きの時だけ（双方向の道路との交差点では出ない）。
 - **一方通行**: 路面に矢印（24mごと）。`oneway=-1` は点の並びを反転して扱う。ロータリーは一方通行扱い。
-- **未実装（次の候補）**: 屋根の形（今は平ら）、他の車・歩行者（交通）、一方通行や信号を物理的に強制するモード、夜間・天候。
+- **未実装（次の候補）**: 他の車・歩行者（交通）、一方通行や信号を物理的に強制するモード、夜間・天候。
 
 ## 道路データの再生成（OSM → public/roads/）
 
@@ -56,11 +65,16 @@ curl -o kansai.osm.pbf https://download.openstreetmap.fr/extracts/asia/japan/kan
 python3 scripts/build-roads.py kansai.osm.pbf public/roads                                           # 約30秒
 ```
 
-建物も同じPBFから生成（約2分）:
+建物は PLATEAU の CityGML と同じPBFから生成（約10分・メモリ約4GB）:
 
 ```bash
-python3 scripts/build-buildings.py kansai.osm.pbf public/buildings
+pip install lxml mapbox-earcut numpy
+python3 scripts/fetch-plateau.py plateau-bldg            # PLATEAU 建物の CityGML だけ取得（約370MB。ZIP 2.7GB 全体は落とさない）
+python3 scripts/build-buildings.py kansai.osm.pbf public/buildings plateau-bldg
+python3 scripts/build-plateau-tex.py public/plateau/bldg-tex.json   # 実写テクスチャのタイル一覧（PLATEAU のカタログから）
 ```
+
+`plateau-bldg` を省略すると OSM だけで作る。
 
 水面も同様（約40秒）:
 
@@ -70,7 +84,7 @@ python3 scripts/build-water.py kansai.osm.pbf public/water
 
 - 対象範囲は `scripts/build-roads.py` / `scripts/build-buildings.py` / `scripts/build-water.py` の `BBOX`。タイル格子は `src/roads.ts` の `TILE_DEG` と一致させること。
 - 道路の種別・取得条件（private/駐車場通路を除外）は従来のOverpassクエリと同じ。
-- データ: © OpenStreetMap contributors（ODbL）。
+- データ: © OpenStreetMap contributors（ODbL）、3D都市モデル（Project PLATEAU）京都市（国土交通省、商用含め無償・出典表示）。
 
 ## 動かし方
 
@@ -109,9 +123,13 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 | `src/terrain.ts` | 国土地理院の標高タイル読み込みと標高取得 |
 | `src/bridge.ts` | 橋・高架の路面高さ |
 | `src/buildings.ts` | 建物データのデコード、当たり判定（空間グリッド＋円と多角形） |
-| `src/world-buildings.ts` | 建物メッシュの生成・読み込み/破棄 |
+| `src/world-buildings.ts` | 建物メッシュの生成（LOD2 の実形状／外形の押し出し）・読み込み/破棄 |
+| `src/world-plateau-tex.ts` | 実写テクスチャの建物（PLATEAU 3D Tiles の読み込み・座標変換・差し替え） |
 | `src/packs.ts` | 同梱データ(パック)の共通読み込み |
-| `scripts/build-buildings.py` | OSMのPBFから `public/buildings/` を生成 |
+| `scripts/build-buildings.py` | PLATEAU の CityGML ＋ OSM の PBF から `public/buildings/` を生成 |
+| `scripts/fetch-plateau.py` | PLATEAU の CityGML から建物ファイルだけ取得 |
+| `scripts/build-plateau-tex.py` | 実写テクスチャのタイル一覧を生成 |
+| `scripts/survey-osm.py` / `docs/survey-realism.md` | 街のリアル化に向けたデータ調査 |
 | `scripts/build-water.py` | OSMのPBFから `public/water/` を生成 |
 | `src/water.ts` / `src/world-water.ts` | 水面データのデコード／水面・水路メッシュと当たり判定 |
 | `src/signals.ts` | 信号の周期・向きの決定・赤信号の通過判定・逆走判定 |
@@ -138,6 +156,8 @@ APIキーは `.env` の `VITE_GOOGLE_MAPS_API_KEY=...` に書くか、未設定�
 - **車の向き**: `Model3DElement` の座標系に合わせ、画面の「車の向き調整」ボタンで 1/8〜8/8 を切り替え、車が地面に立って進行方向を向く組を選ぶ（選択は保存される。`?o=3` のようにURLでも指定可）。
 - 標高オフセット: カメラが地面に埋まる/浮く場合は `src/main.ts` の `groundSmooth + 1.5` を調整。
 - 京都市の境界（市域外に出られない制限）は未実装。
+- **建物の描画の重さ（スマホ）**: LOD2 で三角形が増えた（市役所周辺で画面内約80万）。スマホ実機で重ければ、範囲(0.55km)を狭めるか、遠くの LOD2 を箱に戻す軽量化が必要。
+- **実写テクスチャ**: GPU メモリを約350MB使う。内蔵GPUのPCやスマホでは重い・落ちる可能性がある（既定OFF）。PLATEAU の配信サーバーのURLが変わったら `scripts/build-plateau-tex.py` で一覧を作り直す。
 - 京都市域外は、公開のOverpassサーバーから走りながら取得する（複数ミラーを順に試す。混雑時は遅い）。
 
 ## 次の候補

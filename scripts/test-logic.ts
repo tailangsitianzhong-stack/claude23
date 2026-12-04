@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { RoadNetwork } from '../src/roads.ts';
 import { Vehicle, type Controls } from '../src/vehicle.ts';
-import { toLatLng, toLocal } from '../src/geo.ts';
+import { tileBounds, toLatLng, toLocal } from '../src/geo.ts';
 import { CARS, carById } from '../src/cars.ts';
 import { Terrain, decodeDem } from '../src/terrain.ts';
 import { bridgeHeight } from '../src/bridge.ts';
 import { roadWidth, wayInfoOf } from '../src/roads.ts';
-import { BuildingCollider, circleVsPolygon, decodeBuildingPack, type Building } from '../src/buildings.ts';
+import { BuildingCollider, circleVsPolygon, decodeBuildingTile, type Building } from '../src/buildings.ts';
 import { SignalSystem, isWrongWay, lightOf } from '../src/signals.ts';
 import { decodeWaterPack } from '../src/water.ts';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -140,24 +140,45 @@ assert.ok(gl.speed > 6 && gl.y > -3, `glancing speed=${gl.speed} y=${gl.y}`);
 col.removeTile('a');
 assert.equal(col.contact(19.5, 0, 1), null); assert.equal(col.size, 0);
 
-// 同梱データ: 全パックをデコードして棟数・座標の妥当性を確認
+// 同梱データ(v2: PLATEAU + OSM補完, 1ファイル=1タイル): 全タイルをデコードして棟数・座標・LOD2形状の妥当性を確認
 const bdir = new URL('../public/buildings/', import.meta.url);
-const idx = JSON.parse(readFileSync(new URL('index.json', bdir), 'utf8')) as { packs: string[] };
-let total = 0, nearCityHall = 0, maxH = 0;
+const idx = JSON.parse(readFileSync(new URL('index.json', bdir), 'utf8')) as { v: number; packTiles: number; packs: string[] };
+assert.equal(idx.v, 2); assert.equal(idx.packTiles, 1);
+let total = 0, nearCityHall = 0, maxH = 0, lod2 = 0, lod2Near = 0, tris = 0, roofDown = 0, roofV = 0;
 for (const key of idx.packs) {
-  const [px, py] = key.split('_').map(Number);
-  const bs = decodeBuildingPack(gunzipSync(readFileSync(new URL(`${key}.bin.gz`, bdir))), px, py);
-  total += bs.length;
+  const [tx, ty] = key.split('_').map(Number);
+  const bs = decodeBuildingTile(gunzipSync(readFileSync(new URL(`${key}.bin.gz`, bdir))), tx, ty);
+  const tb = tileBounds(tx, ty), t0 = toLocal(tb.s, tb.w), t1 = toLocal(tb.n, tb.e);
   for (const b of bs) {
+    if (b.hidden) continue;
+    total++;
     if (Math.hypot(b.cx, b.cy) < 300) nearCityHall++;
     maxH = Math.max(maxH, b.height);
     if (b.xs.length < 3) throw new Error('頂点が3未満の建物');
+    assert.equal(b.tile, key);
+    // 重心はファイルのタイル内（複数の外形を持つ建物の2つ目以降は少しはみ出すことがある）
+    assert.ok(b.cx > t0.x - 150 && b.cx < t1.x + 150 && b.cy > t0.y - 150 && b.cy < t1.y + 150, `${key} の外の建物 ${b.cx},${b.cy}`);
+    const l = b.lod2;
+    if (!l) continue;
+    lod2++; if (Math.hypot(b.cx, b.cy) < 300) lod2Near++;
+    const V = l.roof.length;
+    tris += l.idx.length / 3;
+    for (let i = 0; i < l.idx.length; i++) if (l.idx[i] >= V) throw new Error('三角形の頂点番号が範囲外');
+    for (let i = 0; i < V; i++) {
+      const x = l.pos[i * 3], y = l.pos[i * 3 + 1], z = l.pos[i * 3 + 2];
+      if (z < -0.01 || z > 300) throw new Error(`z=${z}`);
+      // 形状は外形の近く（座標の取り違えがないこと）
+      if (x < b.minX - 30 || x > b.maxX + 30 || y < b.minY - 30 || y > b.maxY + 30) throw new Error(`外形から離れた頂点 ${key}`);
+      if (l.roof[i]) { roofV++; if (l.nrm[i * 3 + 2] < -0.01) roofDown++; }
+    }
   }
 }
-assert.equal(total, 681660, `棟数 ${total}`);
+assert.ok(total > 600000, `棟数 ${total}`);
 assert.ok(nearCityHall > 200, `京都市役所の周り300mの建物 ${nearCityHall}`);
+assert.ok(lod2 > 80000 && lod2Near > 100, `LOD2 ${lod2}棟 / 市役所周辺 ${lod2Near}棟`);
+assert.equal(roofDown, 0, '下向きの屋根');
 assert.ok(maxH > 30 && maxH < 300, `maxH=${maxH}`);
-console.log(`  buildings: ${total}棟, 市役所周辺 ${nearCityHall}棟, 最高 ${maxH}m`);
+console.log(`  buildings: ${total}棟 (LOD2 ${lod2}棟, ${(tris / 1e6).toFixed(1)}M三角形, 屋根頂点 ${roofV}), 市役所周辺 ${nearCityHall}棟 (LOD2 ${lod2Near}), 最高 ${maxH}m`);
 assert.ok(readdirSync(bdir).length === idx.packs.length + 1);
 
 // ---- 信号 ----

@@ -10,6 +10,7 @@ import { SPOTS, type Spot } from './spots.ts';
 import { World, tx, tz } from './world.ts';
 import { BuildingLayer } from './world-buildings.ts';
 import { WaterLayer } from './world-water.ts';
+import { PlateauTexLayer } from './world-plateau-tex.ts';
 import { SignalLayer } from './world-signals.ts';
 import { SignalSystem, isWrongWay } from './signals.ts';
 
@@ -42,6 +43,16 @@ async function main() {
   const world = new World(roads, { ring: coarse ? 2 : 3 });
   const buildings = new BuildingLayer(world.scene, world.terrain, coarse ? 550 : 900);
   buildings.setAnisotropy(renderer.capabilities.getMaxAnisotropy());
+  // 実写テクスチャ(PLATEAU)。重いので既定は OFF（PC 向け）
+  const texLayer = new PlateauTexLayer(world.scene, {
+    baseOf: (id) => buildings.baseOf(id),
+    heightAt: (x, y) => world.heightAt(x, y),
+    ready: (x0, y0, x1, y1) => buildings.meshReady(x0, y0, x1, y1),
+    hide: (ids) => buildings.hide(ids),
+    unhide: (ids) => buildings.unhide(ids),
+  }, renderer.capabilities.getMaxAnisotropy());
+  if (renderer.capabilities.maxTextureSize < 4096) texLayer.texSize = 2048;
+  texLayer.setEnabled(params.has('tex') ? params.get('tex') === '1' : localStorage.getItem('plateauTex') === '1');
   const water = new WaterLayer(world.scene, world.terrain, coarse ? 1 : 1);
   const signalSys = new SignalSystem();
   roads.onSignals = (pts) => signalSys.add(pts);
@@ -52,7 +63,7 @@ async function main() {
   car.roadClamp = !freeDrive;
   const input = new Input();
   const sound = new EngineSound();
-  (window as any).__world = { world, car, roads, camera, buildings, water, signalSys, signalLayer };
+  (window as any).__world = { world, car, roads, camera, buildings, water, signalSys, signalLayer, texLayer, renderer };
 
   // ---- 車モデル(three.js版: glTFの前方=+Z) ----
   const loader = new GLTFLoader();
@@ -132,11 +143,18 @@ async function main() {
   const labelFree = () => { $('btnFree').textContent = freeDrive ? '道路の外: 走れる (F)' : '道路の外: 走れない (F)'; };
   const toggleFree = () => { freeDrive = !freeDrive; car.roadClamp = !freeDrive; store('freeDrive', freeDrive ? '1' : '0'); labelFree(); flash(freeDrive ? '自由走行: 建物が壁になります' : '道路からはみ出さないモード'); };
   labelFree();
+  const labelTex = () => { $('btnTex').textContent = texLayer.enabled ? '実写テクスチャ: ON (T)' : '実写テクスチャ: OFF (T)'; };
+  const toggleTex = () => {
+    texLayer.setEnabled(!texLayer.enabled); store('plateauTex', texLayer.enabled ? '1' : '0'); labelTex();
+    flash(texLayer.enabled ? (coarse ? '実写テクスチャ: ON（スマホでは重い場合があります）' : '実写テクスチャ: ON（近くの建物から順に読み込み）') : '実写テクスチャ: OFF');
+  };
+  labelTex();
+  $('btnTex').addEventListener('click', toggleTex);
   $('btnFree').addEventListener('click', toggleFree);
   $('btnReset').addEventListener('click', reset);
   $('btnView').addEventListener('click', cycleView);
   $('btnSound').addEventListener('click', toggleSound);
-  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); else if (code === 'KeyF') toggleFree(); };
+  input.onKey = (code) => { if (code === 'KeyR') reset(); else if (code === 'KeyC') cycleView(); else if (code === 'KeyM') toggleSound(); else if (code === 'KeyF') toggleFree(); else if (code === 'KeyT') toggleTex(); };
 
   const kmh = $('kmh'), gearEl = $('gear'), status = $('status'), cockpit = $('cockpit'), wheel = $('wheel');
   const tmp = new THREE.Vector3();
@@ -231,6 +249,7 @@ async function main() {
       if (view.cockpit) wheel.style.transform = `rotate(${(car.steerAngle / car.spec.maxSteer) * 220}deg)`;
       world.update(car.x, car.y, camera.position);
       buildings.update(car.x, car.y);
+      texLayer.update(car.x, car.y);
       water.update(car.x, car.y);
     }
     renderer.render(world.scene, camera);
